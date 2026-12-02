@@ -53,7 +53,7 @@ impl Screen {
                 } else {
                     path
                 },
-                format!("Экран {number}"),
+                format!("{} {number}", crate::language::pick("Display", "Экран")),
             )
         }
     }

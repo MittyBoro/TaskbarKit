@@ -141,9 +141,12 @@ impl Receiver {
 
     fn device(&mut self, slot: u8, receiver: &str) -> Device {
         let feature = self.feature(slot, 5);
-        let name = feature
-            .and_then(|i| self.name(slot, i))
-            .unwrap_or_else(|| format!("Logitech · устройство {slot}"));
+        let name = feature.and_then(|i| self.name(slot, i)).unwrap_or_else(|| {
+            format!(
+                "Logitech · {} {slot}",
+                crate::language::pick("device", "устройство")
+            )
+        });
         let kind = feature
             .and_then(|i| self.query(slot, i, 2, &[]))
             .map(|p| p[4]);

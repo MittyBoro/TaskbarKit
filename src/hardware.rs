@@ -79,7 +79,12 @@ fn gib_label(tenths: u64) -> String {
     if tenths % 10 == 0 {
         (tenths / 10).to_string()
     } else {
-        format!("{},{}", tenths / 10, tenths % 10)
+        format!(
+            "{}{}{}",
+            tenths / 10,
+            crate::language::pick(".", ","),
+            tenths % 10
+        )
     }
 }
 
@@ -99,7 +104,11 @@ pub fn memory_label(sample: Option<Usage>) -> String {
             }
         },
     );
-    format!("{}/{capacity} ГБ", gib_label(sample.used_tenths))
+    format!(
+        "{}/{capacity} {}",
+        gib_label(sample.used_tenths),
+        crate::language::pick("GB", "ГБ")
+    )
 }
 
 pub fn percent(value: Option<u8>) -> String {
@@ -126,15 +135,21 @@ impl Sensors {
                     self.gpu.max_mhz,
                 )
             };
-            let ghz = |n: u32| format!("{:.2}", n as f64 / 1000.).replace('.', ",");
+            let ghz = |n: u32| {
+                format!("{:.2}", n as f64 / 1000.).replace('.', crate::language::pick(".", ","))
+            };
             return match metric {
                 "temperature" => degrees(temp),
                 "percent" => percent(load),
-                "current" => current.map_or_else(|| "—".into(), |n| format!("{} ГГц", ghz(n))),
+                "current" => current.map_or_else(
+                    || "—".into(),
+                    |n| format!("{} {}", ghz(n), crate::language::pick("GHz", "ГГц")),
+                ),
                 _ if current.is_some() || max.is_some() => format!(
-                    "{} / {} ГГц",
+                    "{} / {} {}",
                     current.map(ghz).unwrap_or_else(|| "—".into()),
-                    max.map(ghz).unwrap_or_else(|| "—".into())
+                    max.map(ghz).unwrap_or_else(|| "—".into()),
+                    crate::language::pick("GHz", "ГГц")
                 ),
                 _ => "—".into(),
             };
@@ -151,7 +166,13 @@ impl Sensors {
             "percent" => percent(usage.and_then(|u| u.used_percent)),
             "current" => usage.map_or_else(
                 || "—".into(),
-                |u| format!("{} ГБ", gib_label(u.used_tenths)),
+                |u| {
+                    format!(
+                        "{} {}",
+                        gib_label(u.used_tenths),
+                        crate::language::pick("GB", "ГБ")
+                    )
+                },
             ),
             _ => memory_label(usage),
         }
@@ -603,6 +624,7 @@ pub fn install_sensor_task() -> std::io::Result<()> {
             "-Command",
             include_str!("sensor_setup.ps1"),
         ])
+        .env("TASKBARKIT_LANGUAGE", crate::language::pick("en", "ru"))
         .env("TASKBARKIT_SENSOR_SOURCE", std::env::current_exe()?)
         .output()?;
     if result.status.success() {
@@ -799,13 +821,13 @@ mod tests {
         let available = 325 * GIB / 10;
         assert_eq!(
             memory_label(Some(Usage::new(usable - available, Some(64 * GIB), usable))),
-            "28,9/64 ГБ"
+            "28.9/64 GB"
         );
         assert_eq!(
             memory_label(Some(Usage::new(3 * GIB, Some(16303 << 20), 16303 << 20))),
-            "3/16 ГБ"
+            "3/16 GB"
         );
-        assert_eq!(memory_label(Some(Usage::new(0, None, 0))), "0/— ГБ");
+        assert_eq!(memory_label(Some(Usage::new(0, None, 0))), "0/— GB");
         assert_eq!(memory_label(None), "—");
     }
     #[test]
@@ -832,11 +854,11 @@ mod tests {
         };
         assert_eq!(
             rows(&mut e, 0),
-            ["0%", "0 °C", "4,25 ГГц", "4,25 / 4,90 ГГц"]
+            ["0%", "0 °C", "4.25 GHz", "4.25 / 4.90 GHz"]
         );
-        assert_eq!(rows(&mut e, 2), ["50%", "—", "30 ГБ", "30/64 ГБ"]);
-        assert_eq!(rows(&mut e, 3), ["6%", "—", "1 ГБ", "1/16 ГБ"]);
-        assert_eq!(rows(&mut e, 4), ["0%", "35 °C", "0 ГБ", "0/10 ГБ"]);
+        assert_eq!(rows(&mut e, 2), ["50%", "—", "30 GB", "30/64 GB"]);
+        assert_eq!(rows(&mut e, 3), ["6%", "—", "1 GB", "1/16 GB"]);
+        assert_eq!(rows(&mut e, 4), ["0%", "35 °C", "0 GB", "0/10 GB"]);
         e.disk = Some(0);
         assert_eq!(rows(&mut e, 4), ["—", "—", "—", "—"]);
         assert_eq!(rows(&mut e, 5), ["—", "—", "—", "—"]);

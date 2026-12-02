@@ -75,6 +75,7 @@ pub fn open(requests: Sender<DeviceRequest>) {
             .with_file_name("Editor")
             .join("TaskbarKit.Editor.exe");
         Command::new(&exe)
+            .env("TASKBARKIT_LANGUAGE", crate::language::pick("en", "ru"))
             .current_dir(exe.parent().unwrap())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -84,7 +85,11 @@ pub fn open(requests: Sender<DeviceRequest>) {
         Ok(child) => child,
         Err(e) => {
             report(&format!(
-                "Не удалось открыть редактор. Проверьте папку Editor рядом с TaskbarKit.exe.\n{e}"
+                "{}\n{e}",
+                crate::language::pick(
+                    "Could not open the editor. Check the Editor folder next to TaskbarKit.exe.",
+                    "Не удалось открыть редактор. Проверьте папку Editor рядом с TaskbarKit.exe."
+                )
             ));
             return;
         }
@@ -104,11 +109,20 @@ pub fn open(requests: Sender<DeviceRequest>) {
         let status = child.wait();
         EDITOR_PID.store(0, Ordering::Release);
         if let Err(e) = session {
-            report(&format!("Ошибка связи с редактором: {e}"));
+            report(&format!(
+                "{}: {e}",
+                crate::language::pick("Editor communication error", "Ошибка связи с редактором")
+            ));
         } else if let Ok(status) = status
             && !status.success()
         {
-            report(&format!("Редактор завершился с ошибкой ({status})."));
+            report(&format!(
+                "{} ({status}).",
+                crate::language::pick(
+                    "The editor exited with an error",
+                    "Редактор завершился с ошибкой"
+                )
+            ));
         }
     });
 }
@@ -128,7 +142,7 @@ fn card(
             let choices: Vec<_> = field
                 .choices()
                 .iter()
-                .map(|&(key, label)| json!({"key":key,"label":label}))
+                .map(|&(key, label)| json!({"key":key,"label":crate::language::label(label)}))
                 .collect();
             json!({"key":field.key(),"label":field.label(),"selected":entry.prefs.index(field),
                 "hidden":field==Field::BatteryTwoRows && entry.prefs.charge_below(),
@@ -141,18 +155,24 @@ fn card(
             .iter()
             .position(|(source, _)| *source == entry.source)
             .unwrap_or(0);
-        label = format!("Сеть · {}", sources[selected].1);
+        label = format!(
+            "{} · {}",
+            crate::language::pick("Network", "Сеть"),
+            sources[selected].1
+        );
         let choices: Vec<_> = sources
             .iter()
             .map(|(s, label)| json!({"key":s.key(),"label":label}))
             .collect();
         fields.insert(
             0,
-            json!({"key":"source","label":"Подключение","selected":selected,"choices":choices}),
+            json!({"key":"source","label":crate::language::pick("Connection", "Подключение"),"selected":selected,"choices":choices}),
         );
     }
     if widget == Widget::Hardware && matches!(entry.prefs.key(Field::Component), "ssd" | "hdd") {
-        let mut disks = vec![json!({"key":"auto","label":"Первый доступный диск"})];
+        let mut disks = vec![
+            json!({"key":"auto","label":crate::language::pick("First available drive", "Первый доступный диск")}),
+        ];
         for disk in storage
             .disks
             .iter()
@@ -166,13 +186,13 @@ fn card(
                 .iter()
                 .position(|d| d["key"] == key)
                 .unwrap_or_else(|| {
-                    disks.push(json!({"key":key,"label":"Диск недоступен"}));
+                    disks.push(json!({"key":key,"label":crate::language::pick("Drive unavailable", "Диск недоступен")}));
                     disks.len() - 1
                 })
         });
         fields.insert(
             0,
-            json!({"key":"disk","label":"Накопитель","selected":selected,"choices":disks}),
+            json!({"key":"disk","label":crate::language::pick("Drive", "Накопитель"),"selected":selected,"choices":disks}),
         );
     }
     let glyph = match widget {
@@ -215,7 +235,7 @@ fn snapshot(
         if widget == Widget::Hardware {
             for &(key, label) in Field::Component.choices() {
                 for (_, (reading, caption)) in Entry::library_readings(key) {
-                    library.push(json!({"key":key, "label":label, "reading":{"key":reading,"label":caption}}));
+                    library.push(json!({"key":key, "label":crate::language::label(label), "reading":{"key":reading,"label":crate::language::label(caption)}}));
                 }
             }
         } else {
@@ -229,21 +249,31 @@ fn snapshot(
         .enumerate()
         .map(|(i, m)| {
             let (key, label) = m.identity();
-            json!({"key":key,"label":if i==0 {format!("{label} · основной")} else {label}})
+            json!({"key":key,"label":if i==0 {format!("{label} · {}", crate::language::pick("primary","основной"))} else {label}})
         })
         .collect();
-    json!({"monitors":monitors,"start":crate::taskbar::start_alignment().ok(),"panels":s.panels.iter().map(|p|json!({"id":p.id,"name":p.name,"right":p.right,"scope":p.monitors.json().as_str().unwrap_or("selected"),"screens":match &p.monitors {crate::widgets::Monitors::Selected(ids)=>ids.iter().cloned().collect::<Vec<_>>(),_=>vec![]},"align":p.align.key()})).collect::<Vec<_>>(),"cards":cards,"library":library,"startup":startup.ok(),"error":error})
+    json!({"language":s.language.key(),"locale":crate::language::pick("en","ru"),"monitors":monitors,"start":crate::taskbar::start_alignment().ok(),"panels":s.panels.iter().map(|p|json!({"id":p.id,"name":p.name,"right":p.right,"scope":p.monitors.json().as_str().unwrap_or("selected"),"screens":match &p.monitors {crate::widgets::Monitors::Selected(ids)=>ids.iter().cloned().collect::<Vec<_>>(),_=>vec![]},"align":p.align.key()})).collect::<Vec<_>>(),"cards":cards,"library":library,"startup":startup.ok(),"error":error})
 }
 
 fn panel_id(cmd: &Value) -> io::Result<usize> {
     cmd["panel"]
         .as_u64()
         .and_then(|v| usize::try_from(v).ok())
-        .ok_or_else(|| io::Error::other("Не выбрана панель"))
+        .ok_or_else(|| {
+            io::Error::other(crate::language::pick(
+                "No panel selected",
+                "Не выбрана панель",
+            ))
+        })
 }
 
 fn change(s: &mut Settings, cmd: &Value) -> io::Result<()> {
-    let bad = || io::Error::other("Некорректная команда редактора");
+    let bad = || {
+        io::Error::other(crate::language::pick(
+            "Invalid editor command",
+            "Некорректная команда редактора",
+        ))
+    };
     let key = cmd["key"].as_str().unwrap_or_default();
     let id = || key.parse::<u64>().map_err(|_| bad());
     let flag = || cmd["enabled"].as_bool().ok_or_else(bad);
@@ -308,6 +338,12 @@ fn change(s: &mut Settings, cmd: &Value) -> io::Result<()> {
                 }
                 _ => return Err(bad()),
             }
+        }
+        Some("language") => {
+            s.language = cmd["value"]
+                .as_str()
+                .and_then(crate::language::Preference::parse)
+                .ok_or_else(bad)?
         }
         Some("refresh") => return Ok(()),
         Some("startup") => return startup::set(flag()?),
@@ -384,6 +420,9 @@ fn change(s: &mut Settings, cmd: &Value) -> io::Result<()> {
         _ => return Err(bad()),
     }
     s.save()?;
+    if cmd["op"] == "language" {
+        s.language.activate();
+    }
     notify_reload();
     Ok(())
 }
@@ -427,10 +466,12 @@ fn communicate(child: &mut Child, requests: Sender<DeviceRequest>) -> io::Result
             .map_err(io::Error::other)
             .and_then(|cmd| {
                 let key = |field: &str| {
-                    cmd[field]
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| io::Error::other("Не указано устройство"))
+                    cmd[field].as_str().map(str::to_owned).ok_or_else(|| {
+                        io::Error::other(crate::language::pick(
+                            "No device specified",
+                            "Не указано устройство",
+                        ))
+                    })
                 };
                 edit = match cmd["op"].as_str() {
                     Some("move-device") => Some(DeviceEdit::Move(key("key")?, key("target")?)),
@@ -447,9 +488,12 @@ fn communicate(child: &mut Child, requests: Sender<DeviceRequest>) -> io::Result
                     {
                         Some(DeviceEdit::SetVisible(
                             key("key")?,
-                            cmd["enabled"]
-                                .as_bool()
-                                .ok_or_else(|| io::Error::other("Не указана видимость"))?,
+                            cmd["enabled"].as_bool().ok_or_else(|| {
+                                io::Error::other(crate::language::pick(
+                                    "Visibility was not specified",
+                                    "Не указана видимость",
+                                ))
+                            })?,
                         ))
                     }
                     _ => return change(&mut next, &cmd),

@@ -2,38 +2,44 @@
 
 <h1 align="center">TaskbarKit</h1>
 
-TaskbarKit показывает погоду, скорость сети, показатели CPU и GPU, память, SSD, HDD и заряд беспроводных устройств на основной панели задач Windows 11. В редакторе можно выбрать виджеты и разместить их у левого края панели или рядом с треем.
+**English** · [Русский](README.ru.md)
 
-![Левая сторона панели задач с погодой, трафиком двух адаптеров, нагрузкой, температурой и памятью](docs/images/taskbar.png)
+TaskbarKit puts weather, network speeds, CPU and GPU readings, memory, disk usage and wireless device batteries on the Windows 11 taskbar. Use the widget editor to arrange panels on either side of Start and choose which displays show them.
 
-![Погода и заряд телефона, наушников, мыши и клавиатуры на панели задач](docs/images/weather-and-charge.png)
+![Taskbar showing weather, two network adapters, CPU and GPU readings, and memory usage](docs/images/taskbar.png)
 
-## Быстрый запуск
+![Weather and battery levels for a phone, headphones, mouse and keyboard](docs/images/weather-and-charge.png)
 
-1. Распакуйте **весь** архив `TaskbarKit-win-x64.zip` в постоянную папку. В ней должны лежать `TaskbarKit.exe` и каталог `Editor\`.
-2. Запустите `TaskbarKit.exe`. Щёлкните его значок в области уведомлений, чтобы открыть редактор. Для редактора нужен **Windows App Runtime 2.7 x64**. Установщик Microsoft указан в строке версии 2.7.0. [Загрузки Windows App SDK](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads).
-3. Нажмите **Добавить из библиотеки** у нужной полосы. Перетащите виджет в верхнюю или нижнюю половину полосы либо по центру на всю высоту. Щёлкните виджет, чтобы открыть его настройки. Для запуска при входе в Windows поставьте галочку внизу редактора.
+## Quick start
 
-Правый щелчок по значку TaskbarKit в трее открывает меню программы.
+1. Extract the entire `TaskbarKit-win-x64.zip` archive to a permanent folder. Keep `TaskbarKit.exe` and the `Editor\` folder together.
+2. Run `TaskbarKit.exe` and click its notification area icon to open the editor. The editor requires **Windows App Runtime 2.7 x64**. Use the x64 installer listed under version 2.7.0. [Microsoft downloads](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads).
+3. Select a panel and choose **Add widget**. Drag a widget to the top or bottom half of the strip, or to the middle for full height. Click it to edit its settings. To launch at sign-in, enable **Start TaskbarKit when I sign in**.
 
-![Меню TaskbarKit с командами «Редактор виджетов…», «Обновить» и «Выход»](docs/images/tray-menu.png)
+Right-click the tray icon to open the widget editor, refresh readings or exit.
 
-## Виджеты
+![TaskbarKit tray menu in Russian with commands for the editor, refresh and exit](docs/images/tray-menu.png)
 
-| Виджет | Что показывает |
+## Language
+
+The editor’s **Language** setting defaults to **System default**. TaskbarKit uses Russian when the Windows display language is Russian and English for other languages. Choose **English** or **Русский** to override it. The setting takes effect immediately and is saved for the next launch.
+
+## Widgets
+
+| Widget | Readings |
 | --- | --- |
-| Погода | Крупная температура в одну строку или температура с описанием в две. Источники — Яндекс Погода и Open-Meteo. |
-| Подключение | Один выбранный адаптер. Приём / отдача в одну строку или по направлению на строку. |
-| CPU, GPU | Один показатель на карточку — загрузка, температура, частота или частота / максимум. |
-| ОЗУ, VRAM, SSD, HDD | Занятый объём, доля занятого места, занято / всего или температура при наличии датчика. |
-| Заряд устройств | Bluetooth и совместимые USB-приёмники Logitech. Уровень ниже 20% выделяется цветом. Правый щелчок позволяет скрывать и возвращать отдельные устройства. |
+| Weather | Temperature alone or temperature and a description. Supports Yandex Weather and Open-Meteo. |
+| Connection | Download / upload for one adapter, side by side or on separate lines. |
+| CPU and GPU | Load, temperature, clock speed or current / maximum clock speed. |
+| RAM, VRAM, SSD and HDD | Used capacity, percentage, used / total capacity or temperature when a sensor is available. |
+| Device batteries | Bluetooth devices and compatible Logitech USB receivers. Levels below 20% are highlighted. Select which devices to show in the editor. |
 
-Город меняется в `%LOCALAPPDATA%\TaskbarKit\weather-city.txt`. После изменения выберите **Обновить** в меню значка. Поддерживаемые устройства, действия по щелчку, обновление программы и диагностика описаны в [руководстве пользователя](docs/usage.md).
+To change the weather location, edit `%LOCALAPPDATA%\TaskbarKit\weather-city.txt` and choose **Refresh** in the tray menu. For device support, click actions, updates and troubleshooting, see the [user guide](docs/usage.md).
 
-## Сборка и участие
+## Build and contribute
 
-Полная сборка для Windows x64 запускается из PowerShell командой `.\build.ps1`. Готовый архив появится в `target\TaskbarKit-win-x64.zip`.
+Run `.\build.ps1` from PowerShell on Windows x64. The distribution is written to `target\TaskbarKit-win-x64.zip`.
 
-- [Разработка и сборка](CONTRIBUTING.md) — инструменты, карта исходников и проверка изменений.
-- [Инструкции для агентов](AGENTS.md) — соглашения проекта и особенности регрессионной проверки.
-- [Подготовка выпуска](docs/release.md) — состав дистрибутива и проверка перед публикацией.
+- [Development and build instructions](CONTRIBUTING.md)
+- [Project conventions](AGENTS.md)
+- [Release checklist](docs/release.md)

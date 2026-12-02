@@ -1,17 +1,19 @@
-# Инструкции для работы с TaskbarKit
+# TaskbarKit project instructions
 
-Область действия — исходники и документация во всём проекте. Команды для сборки и тестов приведены в [CONTRIBUTING.md](CONTRIBUTING.md).
+**English** · [Русский](AGENTS.ru.md)
 
-## Границы компонентов
+These instructions cover source code and documentation throughout the project. Build and test commands are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-- Основной процесс на Rust владеет состоянием, сбором показаний, полосами панели задач и меню трея. Опрос устройств и сетевые запросы выполняйте вне потока обработки оконных сообщений.
-- Редактор WinUI 3 запускается по требованию. Добавляя настройку, начните с `Widget`, `Field` и `Preferences` в [src/widgets.rs](src/widgets.rs). Редактор получает подписи, варианты и выбранные значения через [src/editor.rs](src/editor.rs). Для нового типа поля сверьте обе стороны протокола с [ui/Session.cs](ui/Session.cs).
-- Сохраняйте смысл существующих ключей в `widgets.txt` и идентификаторов в `order.txt`. Скрытые устройства сохраняют своё место, новые добавляются в конец. Виджет заряда перемещается целиком. Перетаскивание виджетов и устройств происходит в редакторе.
-- В [src/paint.rs](src/paint.rs) измерение и отрисовка должны использовать одну геометрию при каждом DPI. У сети фиксированная ширина и по одному обычному пробелу вокруг `/`. Проценты CPU/GPU выровнены слева, порядок выбранных столбцов — нагрузка, частота, температура. При отсутствии показания выводите тире, фактическое нулевое значение показывайте числом.
-- Редактируйте исходники редактора в `ui/`. Содержимое `Editor/` и `target/` создаётся при сборке или распаковке. Настройки рабочего пользователя лежат отдельно от проекта.
+## Component boundaries
 
-## Проверка результата
+- The Rust process owns state, data collection, taskbar strips and the tray menu. Poll devices and make network requests off the window message thread.
+- The WinUI 3 editor launches on demand. When adding a widget setting, start with `Widget`, `Field` and `Preferences` in [widgets.rs](src/widgets.rs). The editor receives labels, choices and selected values through [editor.rs](src/editor.rs). For a new field type, check both sides of the protocol against [Session.cs](ui/Session.cs).
+- Preserve the meaning of existing `widgets.txt` keys and `order.txt` identifiers. Hidden devices keep their positions and new devices go at the end. Move a battery widget as a whole. Widget and device drag-and-drop belongs in the editor.
+- In [paint.rs](src/paint.rs), measurement and drawing must use the same geometry at every DPI. Network readings have fixed width and one ordinary space on either side of `/`. Left-align CPU/GPU percentages. Selected columns appear in load, frequency, temperature order. Display a dash for an unavailable reading and a number for an actual zero.
+- Edit editor sources in `ui/`. Building or extracting generates `Editor/` and `target/`. The user’s working settings live outside the project.
 
-- После изменения Rust запускайте `cargo fmt --check` и `cargo test --locked`. Изменения настроек проверяйте также на сохранённой раскладке предыдущей версии.
-- При изменении отрисовки проверьте короткие и длинные значения, обе строки, светлую и тёмную темы и дробный масштаб Windows. При изменении редактора или упаковки соберите комплект через `.\build.ps1` и откройте редактор из распакованного EXE.
-- Отмечайте отдельно, какие устройства и датчики удалось проверить на реальном оборудовании. Пользовательские настройки описывайте в [руководстве](docs/usage.md), изменения процесса сборки — в [CONTRIBUTING.md](CONTRIBUTING.md).
+## Verification
+
+- After Rust changes, run `cargo fmt --check` and `cargo test --locked`. Test settings changes with a saved layout from the previous version.
+- After rendering changes, check short and long values, both rows, light and dark themes and fractional Windows scaling. After editor or packaging changes, build with `.\build.ps1` and open the editor from the extracted EXE.
+- Record which devices and sensors were verified on real hardware. Document user settings in the [user guide](docs/usage.md) and build process changes in [CONTRIBUTING.md](CONTRIBUTING.md).

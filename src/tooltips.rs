@@ -171,9 +171,10 @@ impl Tooltips {
                             format!(
                                 "{} · {}",
                                 d.name,
-                                d.level
-                                    .map(|v| format!("{v}%"))
-                                    .unwrap_or_else(|| "заряд неизвестен".into())
+                                d.level.map(|v| format!("{v}%")).unwrap_or_else(|| {
+                                    crate::language::pick("charge unknown", "заряд неизвестен")
+                                        .into()
+                                })
                             )
                         }
                     };

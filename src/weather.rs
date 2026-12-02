@@ -26,9 +26,9 @@ impl Default for Weather {
     fn default() -> Self {
         Self {
             temperature: "— °C".into(),
-            condition: "Загрузка…".into(),
+            condition: crate::language::pick("Loading…", "Загрузка…").into(),
             icon: "☁",
-            tooltip: "Получение погоды…".into(),
+            tooltip: crate::language::pick("Fetching weather…", "Получение погоды…").into(),
             yandex_url: YANDEX_WEATHER.into(),
         }
     }
@@ -238,6 +238,42 @@ fn open_meteo(json: &str) -> Option<(i32, String, bool)> {
         now["is_day"].as_u64()? == 0,
     ))
 }
+fn english_condition(condition: &str) -> &'static str {
+    match condition.to_lowercase().as_str() {
+        "ясно" => "Clear",
+        "преимущественно ясно" => "Mostly clear",
+        "малооблачно" | "переменная облачность" => "Partly cloudy",
+        "облачно с прояснениями" => "Cloudy with sunny spells",
+        "облачно" => "Cloudy",
+        "пасмурно" => "Overcast",
+        "туман" => "Fog",
+        "морось" => "Drizzle",
+        "ледяная морось" => "Freezing drizzle",
+        "слабый дождь" | "небольшой дождь" => "Light rain",
+        "дождь" => "Rain",
+        "сильный дождь" => "Heavy rain",
+        "ледяной дождь" => "Freezing rain",
+        "дождь со снегом" | "мокрый снег" => "Sleet",
+        "слабый снег" | "небольшой снег" => "Light snow",
+        "снег" => "Snow",
+        "сильный снег" => "Heavy snow",
+        "снежные зёрна" => "Snow grains",
+        "ливневый дождь" | "ливень" => "Rain showers",
+        "снегопад" => "Snow showers",
+        "гроза" => "Thunderstorm",
+        "гроза с градом" => "Thunderstorm with hail",
+        _ => match icon(condition, false) {
+            "⛈" => "Thunderstorm",
+            "🌨" => "Snow or ice",
+            "🌧" => "Rain",
+            "🌫" => "Low visibility",
+            "⛅" => "Partly cloudy",
+            "☀" => "Clear",
+            _ => "Current conditions",
+        },
+    }
+}
+
 fn forecast(city: &str, place: &Place, provider: &str) -> Option<Weather> {
     let yandex_url = place.url();
     let (source, (t, condition, night)) = if provider == "open-meteo" {
@@ -247,15 +283,24 @@ fn forecast(city: &str, place: &Place, provider: &str) -> Option<Weather> {
         );
         ("Open-Meteo", open_meteo(&get(&api)?)?)
     } else {
-        ("Яндекс Погода", yandex(&get(&yandex_url)?)?)
+        (
+            crate::language::pick("Yandex Weather", "Яндекс Погода"),
+            yandex(&get(&yandex_url)?)?,
+        )
     };
     let temperature = if t < 0 {
         format!("−{} °C", -t)
     } else {
         format!("{t} °C")
     };
+    let icon = icon(&condition, night);
+    let condition = if crate::language::is_russian() {
+        condition
+    } else {
+        english_condition(&condition).to_owned()
+    };
     Some(Weather {
-        icon: icon(&condition, night),
+        icon,
         tooltip: format!("{city} · {temperature} · {condition}\n{source}"),
         temperature,
         condition,
@@ -270,6 +315,7 @@ pub fn run(
 ) {
     let mut city = String::new();
     let mut place = None;
+    let mut locale = crate::language::pick("en", "ru");
     let mut previous: Option<(Instant, Weather)> = None;
     loop {
         let Some(minutes) = Settings::load().weather_interval(provider) else {
@@ -279,7 +325,9 @@ pub fn run(
             continue;
         };
         let requested = city_name();
-        if requested != city {
+        let next_locale = crate::language::pick("en", "ru");
+        if requested != city || locale != next_locale {
+            locale = next_locale;
             city = requested;
             place = None;
             previous = None;
@@ -301,12 +349,18 @@ pub fn run(
             .filter(|(at, _)| at.elapsed() < Duration::from_secs(3600))
         {
             let mut w = w.clone();
-            w.tooltip.push_str("\nНе удалось обновить");
+            w.tooltip.push_str(crate::language::pick(
+                "\nRefresh failed",
+                "\nНе удалось обновить",
+            ));
             w
         } else {
             Weather {
-                condition: "Нет данных".into(),
-                tooltip: format!("{city} · Погода недоступна"),
+                condition: crate::language::pick("No data", "Нет данных").into(),
+                tooltip: format!(
+                    "{city} · {}",
+                    crate::language::pick("Weather unavailable", "Погода недоступна")
+                ),
                 yandex_url: place
                     .as_ref()
                     .map(Place::url)

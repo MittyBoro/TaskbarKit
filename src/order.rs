@@ -22,7 +22,12 @@ impl Order {
     fn path(app: &str) -> io::Result<PathBuf> {
         std::env::var_os("LOCALAPPDATA")
             .map(|p| PathBuf::from(p).join(app).join("order.txt"))
-            .ok_or_else(|| io::Error::other("LOCALAPPDATA unavailable"))
+            .ok_or_else(|| {
+                io::Error::other(crate::language::pick(
+                    "LOCALAPPDATA unavailable",
+                    "Переменная LOCALAPPDATA недоступна",
+                ))
+            })
     }
 
     pub fn load() -> Self {

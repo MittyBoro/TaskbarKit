@@ -195,7 +195,16 @@ fn counters() -> Vec<Counter> {
 pub fn choices(selected: &[Source]) -> Vec<(Source, String)> {
     let mut options: Vec<_> = Kind::ALL
         .into_iter()
-        .map(|k| (Source::auto(k), format!("{} · автоматически", k.name())))
+        .map(|k| {
+            (
+                Source::auto(k),
+                format!(
+                    "{} · {}",
+                    k.name(),
+                    crate::language::pick("automatic", "автоматически")
+                ),
+            )
+        })
         .collect();
     for row in counters()
         .into_iter()
@@ -211,8 +220,9 @@ pub fn choices(selected: &[Source]) -> Vec<(Source, String)> {
             options.push((
                 source,
                 format!(
-                    "{} · адаптер недоступен ({:08x})",
+                    "{} · {} ({:08x})",
                     source.kind.name(),
+                    crate::language::pick("adapter unavailable", "адаптер недоступен"),
                     source.id.unwrap_or_default() >> 96
                 ),
             ));
@@ -327,8 +337,11 @@ impl Speed {
 fn format_pair(sent: u64, received: u64) -> RateLabel {
     let max = sent.max(received);
     let mut divisor = 1u64;
-    let mut unit = "Б/с";
-    for next in ["КБ/с", "МБ/с", "ГБ/с", "ТБ/с"] {
+    let mut unit = crate::language::pick("B/s", "Б/с");
+    for next in crate::language::pick(
+        ["KB/s", "MB/s", "GB/s", "TB/s"],
+        ["КБ/с", "МБ/с", "ГБ/с", "ТБ/с"],
+    ) {
         if max < divisor * 1000 {
             break;
         }
@@ -340,9 +353,9 @@ fn format_pair(sent: u64, received: u64) -> RateLabel {
         if divisor == 1 || bytes == 0 {
             bytes.to_string()
         } else if value < 0.1 {
-            "<0,1".into()
+            crate::language::pick("<0.1", "<0,1").into()
         } else if value < 10.0 {
-            format!("{value:.1}").replace('.', ",")
+            format!("{value:.1}").replace('.', crate::language::pick(".", ","))
         } else {
             format!("{value:.0}")
         }
@@ -395,8 +408,8 @@ mod tests {
         next[2].received += 6000;
         let sample = Speed::sample(&next, &before, Duration::from_secs(2));
         let [vpn, eth] = sample.rows(Source::DEFAULTS);
-        assert_eq!(vpn.rate.to_string(), "3,0 / 1,1 КБ/с");
-        assert_eq!(eth.rate.to_string(), "600 / 200 Б/с");
+        assert_eq!(vpn.rate.to_string(), "3.0 / 1.1 KB/s");
+        assert_eq!(eth.rate.to_string(), "600 / 200 B/s");
         assert_eq!(
             sample.rows([next[0].source, Source::auto(Kind::Wifi)])[0].name,
             "adapter 1"
@@ -414,6 +427,6 @@ mod tests {
         );
         assert_eq!(classify(53, false, "Meta Tunnel"), Some(Kind::Vpn));
         assert_eq!(Source::parse(&next[2].source.key()), Some(next[2].source));
-        assert_eq!(format_pair(50, 2_000_000).to_string(), "2,0 / <0,1 МБ/с");
+        assert_eq!(format_pair(50, 2_000_000).to_string(), "2.0 / <0.1 MB/s");
     }
 }

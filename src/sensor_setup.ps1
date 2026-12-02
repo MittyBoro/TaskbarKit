@@ -24,6 +24,7 @@ function Install-SensorWorker($source, $directory, $sid) {
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User.Value
 if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    if ($env:TASKBARKIT_LANGUAGE -ne 'ru') { throw 'Administrator privileges are required to configure sensors.' }
     throw 'Для настройки датчиков нужны права администратора.'
 }
 $service = New-Object -ComObject 'Schedule.Service'

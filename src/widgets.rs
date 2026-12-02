@@ -23,13 +23,15 @@ impl Widget {
         ["weather", "network", "hardware", "batteries", "spacer"][self as usize]
     }
     pub fn label(self) -> &'static str {
-        [
-            "Погода",
-            "Подключение",
-            "Аппаратный показатель",
-            "Заряд устройств",
-            "Отступ",
-        ][self as usize]
+        crate::language::label(
+            [
+                "Погода",
+                "Подключение",
+                "Аппаратный показатель",
+                "Заряд устройств",
+                "Отступ",
+            ][self as usize],
+        )
     }
     pub fn glyph(self) -> &'static str {
         ["\u{e753}", "\u{e968}", "\u{e9ca}", "\u{e83f}", "\u{e7ad}"][self as usize]
@@ -189,7 +191,7 @@ impl Field {
         ][self as usize]
     }
     pub fn label(self) -> &'static str {
-        match self {
+        crate::language::label(match self {
             Self::Interval => "Обновление",
             Self::Provider => "Источник",
             Self::BatteryDisplay => "На панели",
@@ -205,7 +207,7 @@ impl Field {
             Self::Component => "Компонент",
             Self::Reading => "Показатель",
             _ => "При нажатии",
-        }
+        })
     }
     pub fn choices(self) -> &'static [(&'static str, &'static str)] {
         match self {
@@ -406,10 +408,14 @@ impl Entry {
         if self.widget == Widget::Hardware {
             format!(
                 "{} · {}",
-                Field::Component.choices()[self.prefs.index(Field::Component)].1,
-                Self::reading_choices(self.prefs.key(Field::Component))
-                    [self.prefs.index(Field::Reading)]
-                .1
+                crate::language::label(
+                    Field::Component.choices()[self.prefs.index(Field::Component)].1
+                ),
+                crate::language::label(
+                    Self::reading_choices(self.prefs.key(Field::Component))
+                        [self.prefs.index(Field::Reading)]
+                    .1
+                )
             )
         } else {
             self.widget.label().into()
@@ -492,6 +498,7 @@ impl Panel {
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Settings {
+    pub language: crate::language::Preference,
     pub panels: Vec<Panel>,
     pub entries: Vec<Entry>,
     pub selections: BTreeMap<u64, BTreeSet<String>>,
@@ -555,11 +562,14 @@ impl Settings {
         let mut panel = self.panels[index].clone();
         panel.id = self.panels.iter().map(|p| p.id).max()?.checked_add(1)?;
         let name = panel.name.take().unwrap_or_else(|| match id {
-            0 => "Левая панель".into(),
-            1 => "Правая панель".into(),
-            _ => format!("Панель {}", id + 1),
+            0 => crate::language::pick("Left panel", "Левая панель").into(),
+            1 => crate::language::pick("Right panel", "Правая панель").into(),
+            _ => format!("{} {}", crate::language::pick("Panel", "Панель"), id + 1),
         });
-        panel.name = Some(format!("{name} (копия)"));
+        panel.name = Some(format!(
+            "{name} ({})",
+            crate::language::pick("copy", "копия")
+        ));
         let mut copies: Vec<_> = self
             .entries
             .iter()
@@ -662,12 +672,14 @@ impl Settings {
             }
         }
         Self {
+            language: Default::default(),
             entries,
             panels: Panel::defaults(),
             selections: BTreeMap::new(),
         }
     }
     fn decode(text: &str) -> Self {
+        let mut language = Default::default();
         let mut lines = text.lines();
         if lines.next() != Some("layout 2") {
             return Self::migrate(text);
@@ -679,6 +691,10 @@ impl Settings {
         let mut empty_panels = false;
         let mut names = BTreeMap::<usize, String>::new();
         for line in lines {
+            if let Some(value) = line.strip_prefix("language ") {
+                language = crate::language::Preference::parse(value).unwrap_or_default();
+                continue;
+            }
             if line == "panels-empty" {
                 empty_panels = true;
                 continue;
@@ -825,6 +841,7 @@ impl Settings {
                 .any(|e| e.id == *id && e.widget == Widget::Batteries)
         });
         Self {
+            language,
             entries,
             panels,
             selections,
@@ -833,6 +850,7 @@ impl Settings {
     fn encode(&self) -> String {
         use std::fmt::Write;
         let mut text = String::from("layout 2\n");
+        writeln!(text, "language {}", self.language.key()).unwrap();
         if self.panels.is_empty() {
             text.push_str("panels-empty\n");
         }
@@ -1100,7 +1118,7 @@ mod tests {
         s.clone_panel(0, &devices).unwrap();
         assert_eq!(s.panels.iter().map(|p| p.id).collect::<Vec<_>>(), [0, 2, 1]);
         let mut expected = original.panels[0].clone();
-        expected.name = Some("Левая панель (копия)".into());
+        expected.name = Some("Left panel (copy)".into());
         expected.id = 2;
         assert_eq!(s.panels[1], expected);
         for (i, entry) in original.entries.iter().filter(|e| e.panel == 0).enumerate() {
@@ -1137,6 +1155,18 @@ mod tests {
         assert_eq!(settings.apply_map_order(&[1, -1, 1]), None);
         assert_eq!(before, settings);
     }
+    #[test]
+    fn language_preference_round_trips_without_changing_the_previous_layout() {
+        let legacy = Settings::decode("layout 2\n1 spacer left on slot=full");
+        assert_eq!(legacy.language, crate::language::Preference::System);
+        for key in ["en", "ru", "auto"] {
+            let mut s = legacy.clone();
+            s.language = crate::language::Preference::parse(key).unwrap();
+            assert_eq!(Settings::decode(&s.encode()), s);
+            assert_eq!(s.entries, legacy.entries);
+        }
+    }
+
     #[test]
     fn independent_panel_options_survive_reload() {
         let mut s = Settings::decode("layout 2\n1 weather left on");
@@ -1194,7 +1224,7 @@ mod tests {
             ));
             let restored = Settings::decode(&saved.encode());
             assert_eq!(restored.entries[0].prefs.key(Field::Reading), "temperature");
-            assert!(restored.entries[0].label().ends_with("Температура"));
+            assert!(restored.entries[0].label().ends_with("Temperature"));
         }
         assert!(s.add("hardware", None, 1).is_none());
         assert!(s.add("weather", Some("temperature"), 0).is_none());

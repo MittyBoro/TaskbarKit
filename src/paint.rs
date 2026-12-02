@@ -571,9 +571,9 @@ impl Reading {
                     "{} · {}",
                     line.name,
                     if full {
-                        "Приём ↓ / отдача ↑"
+                        crate::language::pick("Download ↓ / upload ↑", "Приём ↓ / отдача ↑")
                     } else {
-                        "Приём / отдача"
+                        crate::language::pick("Download / upload", "Приём / отдача")
                     }
                 );
                 (
@@ -680,8 +680,12 @@ impl Reading {
                     + 50)
                     / 100
             }
-            Style::Network => chrome + width("99 / 9,9 КБ/с", 0),
-            Style::NetworkFull => chrome + width("↓ 9,9 МБ/с", 0),
+            Style::Network => {
+                chrome + width(crate::language::pick("99 / 9.9 KB/s", "99 / 9,9 КБ/с"), 0)
+            }
+            Style::NetworkFull => {
+                chrome + width(crate::language::pick("↓ 9.9 MB/s", "↓ 9,9 МБ/с"), 0)
+            }
             _ => chrome + width(&self.lines[0], 0),
         }
     }
@@ -1005,6 +1009,7 @@ mod tests {
     #[test]
     fn separate_charge_groups_mix_full_and_stacked_devices() {
         let mut settings = Settings {
+            language: Default::default(),
             panels: crate::widgets::Panel::defaults(),
             entries: vec![],
             selections: Default::default(),
@@ -1233,6 +1238,7 @@ mod tests {
     fn editor_preview_uses_taskbar_metrics_for_full_and_half_height() {
         use crate::widgets::{Settings, Slot};
         let mut settings = Settings {
+            language: Default::default(),
             panels: crate::widgets::Panel::defaults(),
             entries: vec![],
             selections: Default::default(),

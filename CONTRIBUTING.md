@@ -1,18 +1,20 @@
-# Разработка TaskbarKit
+# Developing TaskbarKit
 
-## Рабочее окружение
+**English** · [Русский](CONTRIBUTING.ru.md)
 
-Для сборки нужен Windows x64, Rust stable с целевой платформой `x86_64-pc-windows-msvc`, Visual Studio Build Tools с инструментами C++ x64 и Windows SDK. Rust-пакет использует edition 2024. В `PATH` должен быть доступен `cargo`. При ошибке поиска компоновщика запустите PowerShell из x64 Native Tools Command Prompt. Для ресурсов EXE сборщик ищет `rc.exe` в `PATH`, затем в установленном Windows SDK.
+## Build environment
 
-Команды выполняются из корня проекта. Для первой полной сборки нужен доступ к источникам пакетов Cargo, NuGet и серверу загрузки .NET SDK.
+Use Windows x64, stable Rust targeting `x86_64-pc-windows-msvc`, Visual Studio C++ x64 Build Tools and the Windows SDK. The Rust package uses edition 2024. Put `cargo` on `PATH`. If the linker cannot be found, start PowerShell from the x64 Native Tools Command Prompt. The build looks for `rc.exe` on `PATH` and then in the installed Windows SDK.
+
+Run the following command from the repository root. The first full build requires access to Cargo, NuGet and the .NET SDK download server.
 
 ```powershell
 .\build.ps1
 ```
 
-Скрипт собирает Rust с `--release --locked`, восстанавливает пакеты C# с `--locked-mode` и публикует редактор с Native AOT. Закреплённый .NET SDK скачивается в `target\build-tools` с проверкой SHA-512. Там же находятся кэши .NET и NuGet. Cargo использует `target\cargo-home`, промежуточные файлы редактора лежат в `target\winui`. Версии и контрольная сумма SDK приведены в [build.ps1](build.ps1).
+The script builds Rust with `--release --locked`, restores the C# packages with `--locked-mode` and publishes the editor with Native AOT. It downloads the pinned .NET SDK into `target\build-tools`, checks its SHA-512 hash and keeps the .NET and NuGet caches there. Cargo uses `target\cargo-home` and intermediate editor files go into `target\winui`. [Build script and pinned versions](build.ps1).
 
-## Проверка изменения
+## Verify a change
 
 ```powershell
 $env:CARGO_HOME = Join-Path $PWD 'target\cargo-home'
@@ -20,21 +22,21 @@ cargo fmt --check
 cargo test --locked
 ```
 
-После заполнения кэша тесты можно запустить с `cargo test --locked --offline`. Тесты охватывают в том числе миграцию раскладки, выбор сетевых адаптеров, порядок устройств, формат показаний и автозагрузку. Для проверки интерфейса распакуйте ZIP в отдельную папку. Если приложение уже работает, завершите его через меню трея и запускайте EXE из распакованной копии. Открывайте редактор из трея, чтобы основной процесс передал ему состояние. [Проверка дистрибутива](docs/release.md).
+With the cache populated, tests can run with `cargo test --locked --offline`. They cover layout migration, language selection, adapter selection, device order, reading formats and startup registration. For UI checks, extract the ZIP to a separate folder. Exit any running instance using its tray menu, run the extracted EXE and open the editor from the tray so it receives the application state. [Distribution checks](docs/release.md).
 
-## Где менять код
+## Source map
 
-| Изменение | Точка входа |
+| Area | Entry points |
 | --- | --- |
-| Добавление виджета, поля настроек или миграции | [src/widgets.rs](src/widgets.rs) задаёт ключи, порядок полей, допустимые значения и раскладку. |
-| События трея, щелчки и обновление показаний | [src/ui.rs](src/ui.rs) получает сообщения от фоновых потоков. [src/taskbar.rs](src/taskbar.rs) размещает полосы, [src/paint.rs](src/paint.rs) измеряет и рисует ячейки. |
-| Меню, подсказки, системные действия | [src/popup.rs](src/popup.rs), [src/tooltips.rs](src/tooltips.rs), [src/taskmgr.rs](src/taskmgr.rs) и [src/startup.rs](src/startup.rs). |
-| Погода, сетевые адаптеры, аппаратные счётчики | [src/weather.rs](src/weather.rs), [src/network.rs](src/network.rs), [src/hardware.rs](src/hardware.rs). |
-| Устройства и их порядок | [src/devices.rs](src/devices.rs) объединяет результаты Bluetooth, [PnP](src/pnp.rs) и [Logitech HID++](src/logitech.rs). [src/order.rs](src/order.rs) сохраняет порядок и видимость. |
-| Редактор WinUI 3 | [src/editor.rs](src/editor.rs) запускает процесс и обрабатывает команды. [ui/Session.cs](ui/Session.cs) описывает сообщения, [MainWindow](ui/MainWindow.xaml) и [WidgetCard](ui/WidgetCard.xaml) отображают карточки. |
+| Widgets, settings and migration | [widgets.rs](src/widgets.rs) defines stable keys, field order, choices and layouts. [language.rs](src/language.rs) resolves the saved language preference. |
+| Tray events, clicks and readings | [ui.rs](src/ui.rs) consumes background updates, [taskbar.rs](src/taskbar.rs) places strips and [paint.rs](src/paint.rs) measures and draws cells. |
+| Menus, tooltips and system actions | [popup.rs](src/popup.rs), [tooltips.rs](src/tooltips.rs), [taskmgr.rs](src/taskmgr.rs) and [startup.rs](src/startup.rs). |
+| Weather, network and hardware counters | [weather.rs](src/weather.rs), [network.rs](src/network.rs) and [hardware.rs](src/hardware.rs). |
+| Devices and order | [devices.rs](src/devices.rs) combines Bluetooth, [PnP](src/pnp.rs) and [Logitech HID++](src/logitech.rs) results. [order.rs](src/order.rs) persists ordering and visibility. |
+| WinUI 3 editor | [editor.rs](src/editor.rs) launches the editor and handles commands. [Session.cs](ui/Session.cs) describes the protocol. [MainWindow](ui/MainWindow.xaml) and [WidgetCard](ui/WidgetCard.xaml) present the cards. |
 
-**Обмен с редактором.** Rust отправляет начальное состояние в stdin дочернего процесса. Редактор пишет команды в stdout. Каждое сообщение — один JSON-объект UTF-8 на строку. После команды Rust возвращает актуальное состояние с возможным полем ошибки. Новые поля согласуйте с типами C# и сериализацией Native AOT. Вывод для отладки в stdout редактора попадает в этот протокол.
+Rust sends the initial state to the child process on stdin. The editor writes commands to stdout as UTF-8 JSON, one object per line. After each command Rust returns the current state and an optional error. Coordinate new fields with the C# types and Native AOT serialization. Editor diagnostics written to stdout would enter this protocol.
 
-**Настройки и обратная совместимость.** Сохранённые ключи виджетов и параметров используются между версиями. При изменении схемы проверьте загрузку прежнего формата, сохранение работающего выбора и повторное чтение. Расположение файлов и поведение при обновлении описаны в [руководстве](docs/usage.md).
+Keep widget and preference keys compatible across releases. When changing the schema, load an older saved layout, save the active selections and read it again. [Settings and upgrades](docs/usage.md).
 
-При сообщении об ошибке укажите версию Windows и приложения, масштаб экрана, последовательность действий и ожидаемый результат. Для аппаратных показаний полезны модель устройства и способ подключения. Для ошибки вёрстки приложите фрагмент панели при том масштабе, где она воспроизводится.
+For bug reports, include the Windows and TaskbarKit versions, display scale, steps to reproduce and expected result. For missing hardware readings, include the device model and connection type. For layout problems, include a taskbar screenshot at the affected scale.

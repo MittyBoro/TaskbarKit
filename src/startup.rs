@@ -147,9 +147,10 @@ fn set_in(root: HKEY, on: bool) -> io::Result<()> {
 fn write_command(root: HKEY) -> io::Result<()> {
     let cmd = command()?;
     if cmd.len() > 261 {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::language::pick(
+            "The application path is too long for Windows startup.",
             "Путь к программе слишком длинный для автозагрузки Windows.",
-        ));
+        )));
     }
     unsafe {
         let mut key = null_mut();

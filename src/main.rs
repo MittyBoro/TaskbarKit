@@ -3,6 +3,7 @@
 mod devices;
 mod editor;
 mod hardware;
+mod language;
 mod logitech;
 mod network;
 mod order;
@@ -19,13 +20,20 @@ mod weather;
 mod widgets;
 
 fn main() {
+    widgets::Settings::load().language.activate();
     let mut args = std::env::args_os().skip(1);
     let mode = args.next();
     if mode.as_ref().is_some_and(|arg| arg == "--install-sensors") {
         if let Err(e) = hardware::install_sensor_task() {
-            let msg: Vec<_> = format!("Не удалось настроить запуск датчиков: {e}\0")
-                .encode_utf16()
-                .collect();
+            let msg: Vec<_> = format!(
+                "{}: {e}\0",
+                crate::language::pick(
+                    "Could not configure sensor startup",
+                    "Не удалось настроить запуск датчиков"
+                )
+            )
+            .encode_utf16()
+            .collect();
             unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     std::ptr::null_mut(),
@@ -62,9 +70,15 @@ fn main() {
     }
     if !std::env::args_os().skip(1).any(|arg| arg == "--list") {
         if let Err(e) = ui::run() {
-            let message: Vec<u16> = format!("Не удалось запустить индикатор: {e}\0")
-                .encode_utf16()
-                .collect();
+            let message: Vec<u16> = format!(
+                "{}: {e}\0",
+                crate::language::pick(
+                    "Could not start the taskbar indicator",
+                    "Не удалось запустить индикатор"
+                )
+            )
+            .encode_utf16()
+            .collect();
             unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     std::ptr::null_mut(),
@@ -85,7 +99,11 @@ fn main() {
             order.apply(&mut list);
             let settings = widgets::Settings::load();
             list.retain(|d| settings.shows_device(&d.id, order.is_visible(&d.id)));
-            println!("Отображается устройств: {}", list.len());
+            println!(
+                "{}: {}",
+                crate::language::pick("Visible devices", "Отображается устройств"),
+                list.len()
+            );
             for d in list {
                 println!(
                     "{}  {}  | {}",

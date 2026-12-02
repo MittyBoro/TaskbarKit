@@ -1,14 +1,16 @@
-# Подготовка выпуска для Windows x64
+# Preparing a Windows x64 release
 
-## Перед сборкой
+**English** · [Русский](release.ru.md)
 
-- Определите версию выпуска. Проверьте версию Rust-пакета в [Cargo.toml](../Cargo.toml), запись пакета в [Cargo.lock](../Cargo.lock) и числовые и строковые версии EXE в [assets/app.rc](../assets/app.rc). Укажите пользовательские изменения и известные аппаратные ограничения в описании выпуска.
-- Для первой публичной версии владельцу предстоит выбрать лицензию проекта. До распространения проверьте условия использования погодных источников, права на включённые ресурсы и уведомления сторонних зависимостей.
-- В исходную поставку входят исходники Rust и WinUI, ресурсы, документация, скрипт сборки и оба lock-файла. Проверьте список файлов для публикации. Локальная копия EXE, распакованный редактор, журнал запуска, кэши и личные настройки относятся к рабочей машине.
+## Before building
 
-## Сборка и проверка архива
+- Choose the release version. Check the Rust package version in [Cargo.toml](../Cargo.toml), its entry in [Cargo.lock](../Cargo.lock) and both the numeric and string EXE versions in [assets/app.rc](../assets/app.rc). Describe user-visible changes and known hardware limitations in the release notes.
+- Before the first public release, the owner should choose a license and check weather-provider terms, rights to included assets and third-party notices.
+- The source distribution contains the Rust and WinUI sources, resources, documentation, build script and both lockfiles. Review the file list. Local EXEs, extracted editors, run logs, caches and personal settings belong on the development machine.
 
-В PowerShell из корня проекта с установленными [инструментами сборки](../CONTRIBUTING.md) выполните команды по порядку. Продолжайте после успешного завершения каждого шага.
+## Build and verify the archive
+
+Install the [build tools](../CONTRIBUTING.md) and run these commands from the repository root in PowerShell. Continue after each command succeeds.
 
 ```powershell
 $env:CARGO_HOME = Join-Path $PWD 'target\cargo-home'
@@ -18,16 +20,17 @@ cargo test --locked
 Get-FileHash -LiteralPath .\target\TaskbarKit-win-x64.zip -Algorithm SHA256
 ```
 
-Распространяемый файл — `target\TaskbarKit-win-x64.zip`. Сверьте SHA-256 именно того ZIP, который прикладываете к выпуску. На верхнем уровне находятся `TaskbarKit.exe` и папка `Editor\`. Для запуска редактору нужны опубликованные рядом с ним ресурсы, включая `resources.pri`, `App.xbf`, `MainWindow.xbf` и `WidgetCard.xbf`. [Скрипт упаковки](../build.ps1) проверяет их наличие.
+Publish `target\TaskbarKit-win-x64.zip` and record the SHA-256 of that exact file. Its root contains `TaskbarKit.exe` and `Editor\`. The editor needs its adjacent resources, including `resources.pri`, `App.xbf`, `MainWindow.xbf` and `WidgetCard.xbf`. The [packaging script](../build.ps1) checks that they exist.
 
-## Проверка распакованной копии
+## Test the extracted copy
 
-| Действие | Ожидаемый результат |
+| Action | Expected result |
 | --- | --- |
-| На Windows 11 x64 распаковать архив в новую папку и запустить основной EXE после выхода из предыдущей копии. | В трее появляется значок. Виджеты занимают настроенные зоны основной панели. |
-| С установленным Windows App Runtime 2.7 x64 открыть редактор из трея, перетащить виджет между полосами и проверить верхнюю, нижнюю и полную высоту, выключить виджет, закрыть окно и перезапустить приложение. | Изменения видны на панели и сохраняются после перезапуска. Редактор вновь открывается. |
-| Добавить два подключения и две карточки CPU, выбрать разные показатели, выключить значок у одной, поменять размер и сторону. | У каждой копии сохраняются свои параметры. В компактной сети разделитель окружён пробелами, в полной направления занимают две строки. После удаления карточка доступна в библиотеке. |
-| Проверить устройства на доступном оборудовании, скрыть и вернуть одно через редактор, переподключить его. | Восстанавливается прежнее место. Щелчок выполняет действие для соответствующего типа устройства. |
-| Включить и выключить автозапуск, проверить меню **Выход**. | Настройка отражает состояние текущего пользователя, после выхода значок и полосы исчезают. |
+| On Windows 11 x64, exit the previous copy, extract to a new folder and run the main EXE. | The tray icon appears and widgets occupy their configured taskbar zones. |
+| With Windows App Runtime 2.7 x64 installed, open the editor from the tray, move a widget between strips, try top, bottom and full-height placement, disable it and restart. | The taskbar reflects changes, the layout survives a restart and the editor opens again. |
+| Switch between English, Russian and System default in the editor. | Labels, menus and readings follow the selection. Device and custom panel names retain their spelling. The preference survives a restart. |
+| Add two connections and two CPU cards. Choose different readings, disable one icon and change the size and side. | Each instance keeps its settings. Compact network mode has spaces around the slash. Full-height mode uses two lines. Removed widgets remain available in the library. |
+| Check devices on available hardware, hide and restore one in the editor, then reconnect it. | It returns to its former position. Clicking performs the configured action. |
+| Enable and disable startup, then choose **Exit**. | Startup reflects the current user’s registration. The tray icon and strips disappear on exit. |
 
-Для первого релиза особенно полезна проверка на чистой Windows 11 x64 с опубликованным комплектом и установленным runtime. Укажите в заметках к выпуску фактически проверенные сборки Windows, типы приёмников и датчики. В описании загрузки дайте имя ZIP, SHA-256 и ссылку на [инструкцию запуска](../README.md).
+For a first release, test the published package on a clean Windows 11 x64 installation with the runtime installed. Record the Windows builds, receivers and sensors actually tested. Include the ZIP filename, SHA-256 and [quick-start instructions](../README.md) with the download.

@@ -26,9 +26,9 @@ impl Command {
 
     fn label(self) -> PCWSTR {
         match self {
-            Self::Editor => w!("Редактор виджетов…"),
-            Self::Refresh => w!("Обновить"),
-            Self::Exit => w!("Выход"),
+            Self::Editor => crate::language::pick(w!("Widget editor…"), w!("Редактор виджетов…")),
+            Self::Refresh => crate::language::pick(w!("Refresh"), w!("Обновить")),
+            Self::Exit => crate::language::pick(w!("Exit"), w!("Выход")),
         }
     }
 

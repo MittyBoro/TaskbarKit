@@ -21,6 +21,10 @@ public sealed partial class WidgetCard : UserControl
         this.reorder = reorder;
         Model = model;
         InitializeComponent();
+        VisibilitySwitch.Header = Strings.Pick("Show on taskbar", "Показывать на панели");
+        VisibilitySwitch.OnContent = Strings.Pick("On", "Вкл.");
+        VisibilitySwitch.OffContent = Strings.Pick("Off", "Выкл.");
+        OrderLabel.Text = Strings.Pick("Device order", "Порядок устройств");
         Icon.Glyph = model.Glyph;
         NameLabel.Text = model.Label;
         AutomationProperties.SetName(VisibilitySwitch, model.Label);
@@ -52,7 +56,7 @@ public sealed partial class WidgetCard : UserControl
             fields.Add(field.Key, combo);
             Options.Children.Add(CardRow(row));
         }
-        var remove = new Button { Content = "Убрать с панели" };
+        var remove = new Button { Content = Strings.Pick("Remove from panel", "Убрать с панели") };
         remove.Click += (_, _) => send(new Edit("remove", Model.Key));
         Options.Children.Add(CardRow(remove));
         Update(model);
@@ -128,7 +132,7 @@ public sealed partial class WidgetCard : UserControl
         handle.Children.Add(label);
         Grid.SetColumn(handle, 1);
         row.Children.Add(handle);
-        ToolTipService.SetToolTip(handle, "Перетащить устройство");
+        ToolTipService.SetToolTip(handle, Strings.Pick("Drag device", "Перетащить устройство"));
         reorder.BindDevice(handle, row, Devices);
         row.KeyDown += (_, args) => {
             if (!Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)

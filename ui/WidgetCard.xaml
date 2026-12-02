@@ -6,10 +6,10 @@
         <FontIcon x:Name="Icon" FontSize="16"/>
         <TextBlock x:Name="NameLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap"/>
       </StackPanel>
-      <Border Style="{StaticResource SettingsCard}"><ToggleSwitch x:Name="VisibilitySwitch" Header="Показывать на панели" OnContent="Вкл." OffContent="Выкл." Toggled="OnToggled"/></Border>
+      <Border Style="{StaticResource SettingsCard}"><ToggleSwitch x:Name="VisibilitySwitch" Toggled="OnToggled"/></Border>
       <StackPanel x:Name="Options" Spacing="4"/>
       <Border x:Name="DeviceOrder" Style="{StaticResource SettingsCard}" Visibility="Collapsed"><StackPanel Spacing="4">
-        <TextBlock Text="Порядок устройств"/>
+        <TextBlock x:Name="OrderLabel"/>
         <StackPanel x:Name="Devices" Spacing="2"/>
       </StackPanel></Border>
     </StackPanel>

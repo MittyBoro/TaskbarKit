@@ -115,6 +115,16 @@ struct State {
     menu_pending: bool,
 }
 impl State {
+    fn refresh_language(&mut self) {
+        self.weather = Default::default();
+        for refresh in &self.weather_refresh {
+            let _ = refresh.send(());
+        }
+        let _ = self.refresh.send(());
+        notification(self.controller, NIM_MODIFY);
+        self.repaint = true;
+    }
+
     fn reading(&self, e: crate::widgets::Entry) -> paint::Reading {
         paint::Reading::new(
             e,
@@ -152,7 +162,10 @@ impl State {
         if self.connected.is_empty() {
             &self.status
         } else {
-            "Все подключённые устройства скрыты"
+            crate::language::pick(
+                "All connected devices are hidden",
+                "Все подключённые устройства скрыты",
+            )
         }
     }
 }
@@ -217,7 +230,7 @@ fn popup_window(instance: HINSTANCE, zone: Zone, mirror: bool) -> std::io::Resul
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED,
             class,
             if zone == Zone::Left {
-                w!("Погода TaskbarKit")
+                crate::language::pick(w!("TaskbarKit Weather"), w!("Погода TaskbarKit"))
             } else {
                 w!("TaskbarKit")
             },
@@ -282,7 +295,7 @@ pub fn run() -> std::io::Result<()> {
                 order: Order::load(),
                 widgets: Settings::load(),
                 press: None,
-                status: "Поиск устройств…".into(),
+                status: crate::language::pick("Searching for devices…", "Поиск устройств…").into(),
                 edges: Vec::new(),
                 zones: vec![ZoneWindow::new(left), ZoneWindow::new(hwnd)],
                 widths: Default::default(),
@@ -375,7 +388,7 @@ pub fn run() -> std::io::Result<()> {
     Ok(())
 }
 
-fn notification(hwnd: HWND, add: bool) -> bool {
+fn notification(hwnd: HWND, action: u32) -> bool {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -384,14 +397,19 @@ fn notification(hwnd: HWND, add: bool) -> bool {
         uCallbackMessage: TRAY_EVENT,
         ..Default::default()
     };
-    let tip = wide("TaskbarKit — индикаторы панели задач");
+    let tip = wide(crate::language::pick(
+        "TaskbarKit — taskbar widgets",
+        "TaskbarKit — индикаторы панели задач",
+    ));
     data.szTip[..tip.len()].copy_from_slice(&tip);
     unsafe {
-        if add {
+        if action == NIM_ADD {
             data.hIcon = LoadIconW(GetModuleHandleW(null()), 1usize as *const u16);
         }
-        let ok = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &data) != 0;
-        ok
+        if action == NIM_MODIFY {
+            data.uFlags = NIF_TIP;
+        }
+        Shell_NotifyIconW(action, &data) != 0
     }
 }
 
@@ -429,7 +447,7 @@ fn display_window(index: usize, bar: HWND, controller: HWND, layout: Option<&Lay
                 Zone::Right.class()
             },
             if index % 2 == 0 {
-                w!("Погода TaskbarKit")
+                crate::language::pick(w!("TaskbarKit Weather"), w!("Погода TaskbarKit"))
             } else {
                 w!("TaskbarKit")
             },
@@ -520,8 +538,24 @@ fn tick(hwnd: HWND) {
                 }
                 Update::Devices(data) => {
                     let (devices, status) = match data {
-                        Ok(v) => (v, "Нет подключённых беспроводных устройств".into()),
-                        Err(e) => (Vec::new(), format!("Ошибка чтения устройств: {e}")),
+                        Ok(v) => (
+                            v,
+                            crate::language::pick(
+                                "No wireless devices connected",
+                                "Нет подключённых беспроводных устройств",
+                            )
+                            .into(),
+                        ),
+                        Err(e) => (
+                            Vec::new(),
+                            format!(
+                                "{}: {e}",
+                                crate::language::pick(
+                                    "Could not read devices",
+                                    "Ошибка чтения устройств"
+                                )
+                            ),
+                        ),
                     };
                     let was_empty = s.connected.is_empty();
                     s.connected = devices;
@@ -550,7 +584,15 @@ fn tick(hwnd: HWND) {
                     editor::DeviceEdit::SetVisible(id, visible) if let Some(d) = find(&id) => s
                         .order
                         .set_hidden(&id, (!visible).then_some(d.name.as_str())),
-                    _ => error = Some("Список устройств изменился.".into()),
+                    _ => {
+                        error = Some(
+                            crate::language::pick(
+                                "The device list has changed.",
+                                "Список устройств изменился.",
+                            )
+                            .into(),
+                        )
+                    }
                 }
                 if error.is_none() {
                     error = s.order.save().err().map(|e| e.to_string());
@@ -695,7 +737,7 @@ fn tick(hwnd: HWND) {
             let (bar, layout) = layouts.next().unwrap_or((null_mut(), None));
             update_zone(i, bar, layout, redraw, metrics_changed);
         }
-        if !tray_present && notification(hwnd, true) {
+        if !tray_present && notification(hwnd, NIM_ADD) {
             STATE.with(|s| s.borrow_mut().as_mut().unwrap().notify_icon = true);
         }
     }
@@ -1205,6 +1247,9 @@ unsafe extern "system" fn wnd_proc(
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
                 STATE.with(|s| {
                     if let Some(s) = s.borrow_mut().as_mut() {
+                        if msg == WM_SETTINGCHANGE && s.widgets.language.activate() {
+                            s.refresh_language();
+                        }
                         s.light = paint::light_theme();
                         s.theme_changed = true;
                         s.repaint = true;
@@ -1226,7 +1271,7 @@ unsafe extern "system" fn wnd_proc(
                             DestroyWindow(w);
                         }
                     }
-                    notification(hwnd, false);
+                    notification(hwnd, NIM_DELETE);
                     PostQuitMessage(0);
                 } else {
                     STATE.with(|slot| {
@@ -1270,12 +1315,17 @@ fn apply_widgets(value: Settings) {
         let mut slot = slot.borrow_mut();
         let s = slot.as_mut().unwrap();
         for (index, provider) in ["yandex", "open-meteo"].into_iter().enumerate() {
-            if s.widgets.weather_interval(provider) != value.weather_interval(provider) {
+            if s.widgets.language == value.language
+                && s.widgets.weather_interval(provider) != value.weather_interval(provider)
+            {
                 let _ = s.weather_refresh[index].send(());
             }
         }
         if needs_storage(&value) && !needs_storage(&s.widgets) {
             let _ = s.storage_refresh.send(());
+        }
+        if s.widgets.language != value.language {
+            s.refresh_language();
         }
         s.widgets = value;
         s.update_visible();

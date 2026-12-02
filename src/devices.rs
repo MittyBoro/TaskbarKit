@@ -191,7 +191,8 @@ impl Reader {
                 } else {
                     let mut name = info.Name()?.to_string();
                     if name.is_empty() {
-                        name = "Bluetooth-устройство".into();
+                        name = crate::language::pick("Bluetooth device", "Bluetooth-устройство")
+                            .into();
                     }
                     rows.push(Device {
                         id: container

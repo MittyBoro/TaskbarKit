@@ -30,11 +30,12 @@ public sealed partial class MainWindow : Window
     private bool syncingPanels;
     private readonly Dictionary<int,StackPanel> strips = new();
 
-    private string PanelName(int id) => state?.Panels.FirstOrDefault(p=>p.Id==id)?.Name ?? id switch {0 => "Левая панель", 1 => "Правая панель", _ => $"Панель {id+1}"};
+    private string PanelName(int id) => state?.Panels.FirstOrDefault(p=>p.Id==id)?.Name ?? id switch {0 => Strings.Pick("Left panel", "Левая панель"), 1 => Strings.Pick("Right panel", "Правая панель"), _ => Strings.Pick($"Panel {id+1}", $"Панель {id+1}")};
 
     public MainWindow()
     {
         InitializeComponent();
+        ApplyLanguage();
         reorder = new Reorder(Scroller, DragOverlay, InsertionLine, Send);
         reorder.Map=TaskbarMap;
         AppWindow.TitleBar.PreferredTheme = TitleBarTheme.UseDefaultAppMode;
@@ -98,15 +99,44 @@ public sealed partial class MainWindow : Window
         return item;
     }
 
+    private static readonly string[] languageKeys = ["auto", "en", "ru"];
+    private void ApplyLanguage()
+    {
+        Page.Language = Strings.Locale;
+        Title = Strings.Pick("Widget editor — TaskbarKit", "Редактор виджетов — TaskbarKit");
+        LanguagePicker.Header = Strings.Pick("Language", "Язык");
+        SystemLanguage.Content = Strings.Pick("System default", "Как в Windows");
+        Heading.Text = Strings.Pick("Taskbar", "Панель задач");
+        HelpText.Text = Strings.Pick("Drag a widget panel on the map. Move Start and apps to the left or center.", "Перетащите панель виджетов на схеме. Блок «Пуск и приложения» можно переместить влево или в центр.");
+        AddPanel.Content = Strings.Pick("Add panel", "Добавить панель");
+        Sensors.Content = Strings.Pick("Set up sensor access", "Настроить доступ к датчикам");
+        Startup.Content = Strings.Pick("Start TaskbarKit when I sign in", "Запускать TaskbarKit при входе в Windows");
+    }
+
+    private void OnLanguageChanged(object sender, SelectionChangedEventArgs args)
+    {
+        int index = LanguagePicker.SelectedIndex;
+        if (state != null && index >= 0 && languageKeys[index] != state.Language)
+            Send(new Edit("language", Value: languageKeys[index]));
+    }
+
     private void Apply(Snapshot next)
     {
         var previous = state;
         var added = previous == null ? null : next.Cards.FirstOrDefault(c => !previous.Cards.Any(old=>old.Key==c.Key));
-        bool topology = previous == null || !previous.Monitors.SequenceEqual(next.Monitors) || previous.Start != next.Start
+        bool languageChanged = previous?.Locale != next.Locale;
+        if (languageChanged)
+        {
+            Strings.Locale = next.Locale;
+            ApplyLanguage();
+            inspector = null;
+        }
+        bool topology = languageChanged || previous == null || !previous.Monitors.SequenceEqual(next.Monitors) || previous.Start != next.Start
             || !previous.Panels.Select(PanelSignature).SequenceEqual(next.Panels.Select(PanelSignature));
         bool rebuild = topology || previous == null || !previous.Library.SequenceEqual(next.Library)
             || !previous.Cards.Select(c => (c.Key,c.Panel,c.Slot)).SequenceEqual(next.Cards.Select(c => (c.Key,c.Panel,c.Slot)));
         state = next;
+        LanguagePicker.SelectedIndex = Array.IndexOf(languageKeys, next.Language);
         if (rebuild)
         {
             reorder.Cancel();
@@ -155,19 +185,19 @@ public sealed partial class MainWindow : Window
         ids.AddRange(panels.Where(p=>p.Right).Select(p=>p.Id));
         foreach(var id in ids) {
             var active=id==panelId;
-            var text=id==-1 ? "Пуск и приложения" : PanelName(id);
+            var text=id==-1 ? Strings.Pick("Start and apps", "Пуск и приложения") : PanelName(id);
             var block=new Border {Tag=id, Padding=new Thickness(4), CornerRadius=new CornerRadius(5),
                 BorderThickness=new Thickness(2),
                 BorderBrush=(Brush)Application.Current.Resources[active?"AccentFillColorDefaultBrush":"CardStrokeColorDefaultBrush"],
                 Background=(Brush)Application.Current.Resources[active?"AccentFillColorTertiaryBrush":"ControlFillColorSecondaryBrush"],
                 Child=new TextBlock {Text=text,HorizontalAlignment=HorizontalAlignment.Stretch,TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis}};
-            ToolTipService.SetToolTip(block,id<0 ? text : text+" · Двойное нажатие для переименования");
+            ToolTipService.SetToolTip(block,id<0 ? text : text+Strings.Pick(" · Double-click to rename", " · Двойное нажатие для переименования"));
             if (id >= 0)
             {
                 var menu = new MenuFlyout();
-                var clone = new MenuFlyoutItem { Text = "Клонировать панель" };
+                var clone = new MenuFlyoutItem { Text = Strings.Pick("Clone panel", "Клонировать панель") };
                 clone.Click += (_, _) => Send(new Edit("panel-clone", Panel: id));
-                var remove = new MenuFlyoutItem { Text = "Удалить панель" };
+                var remove = new MenuFlyoutItem { Text = Strings.Pick("Remove panel", "Удалить панель") };
                 remove.Click += async (_, _) => await RemovePanel(id);
                 menu.Items.Add(clone);
                 menu.Items.Add(remove);
@@ -200,9 +230,9 @@ public sealed partial class MainWindow : Window
         if (!twice) return;
         renaming=true;
         try {
-            var input=new TextBox {Header="Название панели",Text=PanelName(id)};
-            var dialog=new ContentDialog { XamlRoot=Page.XamlRoot,Title="Переименовать панель",Content=input,
-                PrimaryButtonText="Сохранить",CloseButtonText="Отмена",DefaultButton=ContentDialogButton.Primary };
+            var input=new TextBox {Header=Strings.Pick("Panel name", "Название панели"),Text=PanelName(id)};
+            var dialog=new ContentDialog { XamlRoot=Page.XamlRoot,Title=Strings.Pick("Rename panel", "Переименовать панель"),Content=input,
+                PrimaryButtonText=Strings.Pick("Save", "Сохранить"),CloseButtonText=Strings.Pick("Cancel", "Отмена"),DefaultButton=ContentDialogButton.Primary };
             input.TextChanged+=(_,_)=>dialog.IsPrimaryButtonEnabled=!string.IsNullOrWhiteSpace(input.Text);
             dialog.Opened+=(_,_)=>{input.Focus(FocusState.Programmatic);input.SelectAll();};
             if (await dialog.ShowAsync()==ContentDialogResult.Primary)
@@ -216,9 +246,9 @@ public sealed partial class MainWindow : Window
         if (count > 0)
         {
             var dialog = new ContentDialog {
-                XamlRoot = Page.XamlRoot, Title = $"Удалить панель «{PanelName(id)}»?",
-                Content = $"Вместе с панелью будут удалены все её виджеты ({count}).",
-                PrimaryButtonText = "Удалить", CloseButtonText = "Отмена",
+                XamlRoot = Page.XamlRoot, Title = Strings.Pick($"Remove panel “{PanelName(id)}”?", $"Удалить панель «{PanelName(id)}»?"),
+                Content = Strings.Pick($"Removing this panel will also remove its widgets ({count}).", $"Вместе с панелью будут удалены все её виджеты ({count})."),
+                PrimaryButtonText = Strings.Pick("Remove", "Удалить"), CloseButtonText = Strings.Pick("Cancel", "Отмена"),
                 DefaultButton = ContentDialogButton.Close
             };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
@@ -235,9 +265,9 @@ public sealed partial class MainWindow : Window
         section.Children.Insert(0,new TextBlock {Text=PanelName(p.Id),TextWrapping=TextWrapping.Wrap,Style=(Style)Application.Current.Resources["BodyStrongTextBlockStyle"]});
         var screens=new MenuFlyout();
         void Scope(string key) => Send(new Edit("panel","screens",System.Text.Json.JsonSerializer.Serialize(key,Protocol.Default.String),Panel:p.Id));
-        var all = new ToggleMenuFlyoutItem {Text="Все экраны",IsChecked=p.Scope=="all"};
+        var all = new ToggleMenuFlyoutItem {Text=Strings.Pick("All displays", "Все экраны"),IsChecked=p.Scope=="all"};
         all.Click+=(_,_)=>Scope("all"); screens.Items.Add(all);
-        var primary = new ToggleMenuFlyoutItem {Text="Основной экран",IsChecked=p.Scope=="primary"};
+        var primary = new ToggleMenuFlyoutItem {Text=Strings.Pick("Primary display", "Основной экран"),IsChecked=p.Scope=="primary"};
         primary.Click+=(_,_)=>Scope("primary"); screens.Items.Add(primary);
         screens.Items.Add(new MenuFlyoutSeparator());
         foreach(var m in state!.Monitors) {
@@ -251,15 +281,15 @@ public sealed partial class MainWindow : Window
         }
         // Keep disconnected displays in the selection until the user removes them.
         foreach(var key in p.Screens.Where(id=>!state.Monitors.Any(m=>m.Key==id))) {
-            var item=new ToggleMenuFlyoutItem {Text=$"Отключённый экран · {key}", IsChecked=true};
+            var item=new ToggleMenuFlyoutItem {Text=Strings.Pick($"Disconnected display · {key}", $"Отключённый экран · {key}"), IsChecked=true};
             item.Click+=(_,_)=>Send(new Edit("panel","screens",System.Text.Json.JsonSerializer.Serialize(p.Screens.Where(k=>k!=key).ToArray(),Protocol.Default.StringArray),Panel:p.Id));
             screens.Items.Add(item);
         }
         var active=state.Monitors.Where(m=>PanelVisible(p,m,state.Monitors)).Select(m=>m.Label.Split('·')[0].Trim()).ToArray();
-        header.Children.Add(new DropDownButton {Content=p.Scope=="all" ? "Все экраны" : p.Scope=="primary" ? "Основной экран" : active.Length==0 ? "Выбрать экраны" : string.Join(", ",active), Flyout=screens});
+        header.Children.Add(new DropDownButton {Content=p.Scope=="all" ? Strings.Pick("All displays", "Все экраны") : p.Scope=="primary" ? Strings.Pick("Primary display", "Основной экран") : active.Length==0 ? Strings.Pick("Select displays", "Выбрать экраны") : string.Join(", ",active), Flyout=screens});
         var align=new ComboBox();
-        AutomationProperties.SetName(align,"Выравнивание · "+PanelName(p.Id));
-        foreach(var label in new[]{"Слева","Справа","По центру","Равномерно","Между краями"}) align.Items.Add(label);
+        AutomationProperties.SetName(align,Strings.Pick("Alignment · ", "Выравнивание · ")+PanelName(p.Id));
+        foreach(var label in new[]{Strings.Pick("Left", "Слева"),Strings.Pick("Right", "Справа"),Strings.Pick("Center", "По центру"),Strings.Pick("Space evenly", "Равномерно"),Strings.Pick("Space between", "Между краями")}) align.Items.Add(label);
         align.SelectedIndex=Array.IndexOf(alignKeys,p.Align);
         align.SelectionChanged+=(_,_)=>{if(!syncingPanels && align.SelectedIndex>=0) Send(new Edit("panel","align",alignKeys[align.SelectedIndex],Panel:p.Id));};
         header.Children.Add(align);
@@ -273,9 +303,9 @@ public sealed partial class MainWindow : Window
                 library.Items.Add(menu);
             }
         }
-        header.Children.Add(new DropDownButton {Content="Добавить виджет",Flyout=library});
+        header.Children.Add(new DropDownButton {Content=Strings.Pick("Add widget", "Добавить виджет"),Flyout=library});
         if(state.Panels.Length>1 && !state.Cards.Any(c=>c.Panel==p.Id)) {
-            var remove=new Button {Content="Удалить панель"};
+            var remove=new Button {Content=Strings.Pick("Remove panel", "Удалить панель")};
             remove.Click+=(_,_)=>Send(new Edit("panel-remove",Panel:p.Id));header.Children.Add(remove);
         }
         var strip=new StackPanel {Tag=p.Id,Orientation=Orientation.Horizontal, Height=66,Spacing=3,Padding=new Thickness(4,2,4,2),Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent)};
@@ -329,7 +359,7 @@ public sealed partial class MainWindow : Window
             if (card.Slot == "full") Grid.SetRowSpan(button,2);
             else if (card.Slot != "upper") Grid.SetRow(button,1);
             var menu = new MenuFlyout();
-            var remove = new MenuFlyoutItem { Text = "Удалить виджет" };
+            var remove = new MenuFlyoutItem { Text = Strings.Pick("Remove widget", "Удалить виджет") };
             remove.Click += (_, _) => Send(new Edit("remove", card.Key));
             menu.Items.Add(remove);
             button.ContextFlyout = menu;
@@ -341,7 +371,7 @@ public sealed partial class MainWindow : Window
             button.KeyDown += (_, args) => MoveWithKeyboard(card.Key, args);
         }
         if (column == null)
-            panel.Children.Add(new TextBlock { Text = "Перетащите сюда виджет", Margin = new Thickness(8),
+            panel.Children.Add(new TextBlock { Text = Strings.Pick("Drag a widget here", "Перетащите сюда виджет"), Margin = new Thickness(8),
                 VerticalAlignment = VerticalAlignment.Center, Opacity = 0.65 });
     }
 

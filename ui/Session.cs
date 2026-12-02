@@ -14,7 +14,7 @@ internal sealed record Card(string Key, string Label, string Glyph, int Panel, b
     public bool FullHeightOnly => Battery || Spacer;
 }
 internal sealed record PanelOptions(int Id, string? Name, bool Right, string Scope, string[] Screens, string Align);
-internal sealed record Snapshot(Choice[] Monitors, int? Start, PanelOptions[] Panels, Card[] Cards, LibraryChoice[] Library, bool? Startup, string? Error);
+internal sealed record Snapshot(string Language, string Locale, Choice[] Monitors, int? Start, PanelOptions[] Panels, Card[] Cards, LibraryChoice[] Library, bool? Startup, string? Error);
 internal sealed record Edit(string Op, string? Key = null, string? Value = null, bool? Enabled = null, bool? Right = null, string? Before = null, string? Target = null, string? Slot = null, int? Panel = null, int[]? Order = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -35,6 +35,6 @@ internal sealed class Session
     {
         using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
         while (input.ReadLine() is { } line)
-            received(JsonSerializer.Deserialize(line, Protocol.Default.Snapshot) ?? throw new InvalidDataException("Пустой ответ приложения."));
+            received(JsonSerializer.Deserialize(line, Protocol.Default.Snapshot) ?? throw new InvalidDataException(Strings.Pick("Empty response from the application.", "Пустой ответ приложения.")));
     }
 }

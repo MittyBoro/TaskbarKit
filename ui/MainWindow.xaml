@@ -1,21 +1,26 @@
 <Window x:Class="TaskbarKit.Editor.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="Редактор виджетов — TaskbarKit">
+    Title="TaskbarKit">
   <Grid x:Name="Page" Padding="24,18,24,16" RowSpacing="12" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" KeyDown="OnKeyDown" Loaded="OnLoaded">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
     <StackPanel Spacing="4">
-      <TextBlock Text="Панель задач" Style="{ThemeResource TitleTextBlockStyle}"/>
-      <TextBlock Text="Перетащите панель виджетов на схеме. Блок «Пуск и приложения» можно переместить влево или в центр." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+      <TextBlock x:Name="Heading" Style="{ThemeResource TitleTextBlockStyle}"/>
+      <TextBlock x:Name="HelpText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
     </StackPanel>
     <InfoBar Grid.Row="1" x:Name="Notice" Severity="Error" IsClosable="True"/>
     <Grid Grid.Row="2">
     <ScrollViewer x:Name="Scroller" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
       <StackPanel Spacing="18" Padding="0,0,8,4">
         <Grid>
-          <Button Content="Добавить панель" HorizontalAlignment="Right" Click="OnAddPanel"/>
+          <ComboBox x:Name="LanguagePicker" HorizontalAlignment="Left" SelectionChanged="OnLanguageChanged">
+            <ComboBoxItem x:Name="SystemLanguage"/>
+            <ComboBoxItem Content="English"/>
+            <ComboBoxItem Content="Русский"/>
+          </ComboBox>
+          <Button x:Name="AddPanel" HorizontalAlignment="Right" Click="OnAddPanel"/>
         </Grid>
         <Border Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="6">
           <Grid MinHeight="52" ColumnSpacing="8">
@@ -33,8 +38,8 @@
     </Canvas>
     </Grid>
     <Border Grid.Row="3" Style="{StaticResource SettingsCard}"><Grid>
-    <Button HorizontalAlignment="Right" Content="Настроить доступ к датчикам" Click="OnSensorSetup"/>
-    <CheckBox HorizontalAlignment="Left" x:Name="Startup" Content="Запускать TaskbarKit при входе в Windows" Click="OnStartup"/>
+    <Button HorizontalAlignment="Right" x:Name="Sensors" Click="OnSensorSetup"/>
+    <CheckBox HorizontalAlignment="Left" x:Name="Startup" Click="OnStartup"/>
     </Grid></Border>
   </Grid>
 </Window>

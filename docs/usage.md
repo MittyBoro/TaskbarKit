@@ -1,95 +1,100 @@
-# Руководство пользователя
+# User guide
 
-[Установка и быстрый запуск](../README.md)
+**English** · [Русский](usage.ru.md) · [Installation and quick start](../README.md)
 
-## Заряд устройств
+## Application language
 
-Приложение каждые 15 секунд проверяет подключённые устройства Bluetooth Classic и Bluetooth LE, а также устройства Logitech на совместимых приёмниках с HID++ 2.0, включая Logi Bolt. Рядом с системным значком каждого устройства отображается процент заряда. При заряде ниже 20% число и знак процента окрашиваются в приглушённый красный с учётом темы панели задач. Если устройство не сообщает процент заряда, появляется тире. Если система не предоставляет значок, приложение показывает первую букву имени.
+Open the editor from the tray and use **Language**. **System default** selects Russian for a Russian Windows display language and English otherwise. Select **English** or **Русский** to override it. The editor, tray and taskbar readings use the selected language. TaskbarKit saves the choice in `widgets.txt`. Panel names you enter and device names reported by Windows keep their original spelling.
 
-Индикаторы располагаются слева от области уведомлений. Ширина каждого зависит от надписи с зарядом. При наведении подсвечивается одно устройство, а после короткой задержки появляется его имя и заряд. В каждой карточке заряда поле **При нажатии** задаёт действие для всех её устройств. По умолчанию щелчок открывает **Меню Bluetooth** в быстрых настройках Windows. Выберите **Ничего**, чтобы отключить действие. Правый щелчок по индикатору или значку TaskbarKit в области уведомлений открывает меню с тремя командами — **Редактор виджетов…**, **Обновить** и **Выход**. Если места мало или Windows запрещает встроить окно в Проводник, индикаторы появляются над нижней панелью задач. При открытии быстрых настроек резервная полоса сдвигается в сторону от меню. Когда список пуст, меню доступно через значок приложения в области уведомлений.
+## Device batteries
 
-В карточке **Заряд устройств** поле **На панели** предлагает четыре режима. **Значки и проценты** показывает значок устройства и число рядом с ним. **Только значки** оставляет значок устройства. В режиме **Иконка с зарядом** сам значок устройства показывает заряд. Его нижняя часть непрозрачна, а верхняя полупрозрачна. При 50% граница проходит посередине значка, при 100% виден весь значок с полной яркостью. При 0% весь значок полупрозрачен. Если заряд неизвестен, рядом с полупрозрачным значком появляется тире. В режиме **Иконка с зарядом и процентом снизу** устройства стоят в один ряд. Под каждым значком по центру виден точный процент или тире, если заряд неизвестен. Имя устройства и точный заряд доступны при наведении.
+Every 15 seconds TaskbarKit checks connected Bluetooth Classic and Bluetooth LE devices and devices on compatible Logitech HID++ 2.0 receivers, including Logi Bolt. Hover over a device to see its name and charge. Levels below 20% appear in muted red in either taskbar theme. A dash means the device did not report its charge.
 
-Включите **В два ряда**, чтобы разместить первые два устройства одно под другим, а следующие — в соседней колонке. Настройка действует в первых трёх режимах. По умолчанию устройства показаны в один ряд.
+Open **Device batteries → Display** in the editor to choose a presentation.
 
-Добавьте второй виджет **Заряд устройств** из библиотеки. В первой карточке оставьте отмеченными два устройства и выключите **В два ряда**. Во второй отметьте ещё два устройства и включите **В два ряда**. Дополнительная группа изначально пуста. У каждой группы свои устройства и режим отображения, а порядок устройств общий.
-
-Чтобы изменить порядок индикаторов, откройте редактор, выберите **Заряд устройств** и перетащите устройство за значок с тремя полосками на нужное место в списке **Порядок устройств**. Линия показывает место вставки. Можно также тянуть за имя устройства. Новые устройства добавляются в конец списка. При повторном подключении и после перезапуска индикатор восстанавливает сохранённый порядок.
-
-В редакторе откройте **Заряд устройств → Порядок устройств**. Галочка рядом с именем показывает заряд этого устройства на панели задач. Снимите её, чтобы скрыть индикатор, или поставьте снова, чтобы вернуть его на прежнее место. Выбор сохраняется после перезапуска.
-
-## Редактор виджетов
-
-Общая схема показывает все панели, включая панели отключённых мониторов. Щёлкните панель на схеме: рамка выделит выбранную панель, а ниже появятся её настройки и виджеты. Чтобы переименовать панель, дважды нажмите её блок и сохраните новое название. Экраны выбираются в настройках панели. Для переноса виджета в другую панель отпустите его над её блоком на схеме. Когда после перетаскивания панели «Пуск и приложения» оказывается первым, TaskbarKit включает левое выравнивание Windows. На схеме перетащите панель виджетов до или после блока **Пуск и приложения** либо поменяйте местами панели на одной стороне. Положение панели и порядок виджетов общие для выбранных мониторов. Перетаскивание блока **Пуск и приложения** к левому краю или в центр меняет выравнивание панели задач Windows для текущего пользователя. Область уведомлений с часами закреплена справа.
-
-Кнопка **Добавить панель** создаёт пустую панель. В строке каждой панели откройте меню экранов и выберите **Все экраны**, **Основной экран** или отдельные мониторы. Выбор сохраняется и при отключении монитора. Например, чтобы видеть левую панель только на втором мониторе, оставьте отмеченным только **Экран 2**. Для правой выберите **Все экраны**.
-
-Соседние панели с выравниванием **Слева** идут вплотную друг за другом у левого края. При выравнивании **Справа** они так же собираются у правого края в заданном порядке.
-
-У каждой панели есть своё выравнивание и кнопка **Добавить виджет**. Щёлкните правой кнопкой по панели на схеме и выберите **Клонировать панель** или **Удалить панель**. Копия появится рядом с исходной и получит свои настройки, виджеты и выбор устройств. При удалении панели с виджетами редактор запросит подтверждение.
-
-Щёлкните виджет в раскладке выбранной панели для настройки. Чтобы удалить только его, щёлкните по нему правой кнопкой и выберите **Удалить виджет**.
-
-Чтобы оставить промежуток между колонками, выберите **Добавить виджет → Отступ** и перетащите плитку **↔** в нужное место. На панели задач появится пустой промежуток на высоту обеих строк. Его ширина — 8 пикселей при масштабе 100%. Можно добавить несколько отступов.
-
-Перетащите виджет между полосами или внутри полосы. Подсветка показывает место сброса. По центру высоты образуется колонка на всю высоту. У верхнего или нижнего края виджет занимает половину высоты. Чтобы поместить два показателя друг над другом, отпустите один над верхней или нижней частью другого. У бокового края колонки можно вставить отдельную колонку. Пустая половина сохраняется после перезапуска.
-
-Заряд устройств перемещается целиком, расположение устройств внутри группы задаётся в её настройках. Переключатель **Показывать на панели** скрывает виджет и оставляет его на схеме для повторного включения. **Убрать с панели** удаляет экземпляр. Для погоды, подключений и аппаратных показателей значок можно выключить отдельно. При включённом действии по щелчку Диспетчер задач открывает выбранный раздел.
-
-Для управления с клавиатуры выберите виджет клавишей Tab. **Ctrl+←/→** меняет порядок колонок, **Ctrl+↑/↓** выбирает верхнюю или нижнюю половину, **Ctrl+Enter** разворачивает виджет на всю высоту, **Ctrl+Tab** переносит на другую полосу.
-
-Галочка **Запускать TaskbarKit при входе в Windows** управляет автозагрузкой текущего пользователя. При включении Windows запоминает путь к запущенному EXE. При первом ручном запуске подтвердите запрос администратора для установки сборщика датчиков в Program Files. TaskbarKit запускает его через Планировщик заданий при каждом старте. При входе в Windows повторное подтверждение не требуется. После отмены запроса или для обновления сборщика нажмите **Настроить доступ к датчикам** в редакторе. Для установки нужна учётная запись администратора.
-
-## Погода
-
-У полноразмерной погоды в поле **Вид** выберите **Одна строка**, чтобы видеть только температуру крупным шрифтом, или **Две строки**, чтобы добавить описание под температурой. При размещении в половине высоты видна температура. Значок погоды включается отдельно. Для карточек одного источника данные обновляются по самому короткому выбранному интервалу. По умолчанию используется Яндекс Погода. По умолчанию выбран Тамбов. Чтобы сменить город, запишите его название в `%LOCALAPPDATA%\TaskbarKit\weather-city.txt` в кодировке UTF-8 и нажмите **Обновить** в меню индикатора. Приложение находит координаты по названию через Open-Meteo Geocoding и читает текущие условия у Яндекса или Open-Meteo. В поле **При нажатии** можно выбрать **Яндекс Погода** или **Ничего**. По умолчанию щелчок открывает Яндекс Погоду для выбранного города. Источник показаний задаётся отдельно. В редакторе доступны интервалы 5, 15, 30 и 60 минут (по умолчанию 15), при ошибке запрос повторяется через две минуты. При недоступности источника последнее значение хранится в памяти до часа, а подсказка отмечает ошибку обновления.
-
-## Скорость сети
-
-Каждая карточка **Подключение** показывает трафик одного адаптера. Выберите VPN, Ethernet, Wi-Fi или закрепите адаптер по имени. Выбор сохраняется по идентификатору Windows. В компактном режиме показаны приём и отдача в одной строке, например **17 / 7,9 КБ/с**. На всю высоту сверху показан приём (↓), снизу — отдача (↑). Обе скорости используют общую единицу, 1 КБ = 1000 байт. Ширина карточки сохраняется при смене скорости.
-
-Счётчики обновляются раз в секунду. При отключении и до получения двух отсчётов появляется тире. В поле **При нажатии** доступны Speedtest, сетевой график Диспетчера задач и **Ничего**.
-
-## Аппаратные показатели
-
-Выберите в библиотеке **CPU**, **GPU**, **ОЗУ**, **VRAM**, **SSD** или **HDD**. В подменю компонента выберите показатель. Для ОЗУ и VRAM доступны процент заполнения, занятый объём и занятый объём из общего. Карточки температуры памяти из прежних раскладок сохраняются. Например, **CPU → Температура** добавит карточку температуры процессора. Для нагрузки добавьте вторую карточку через **CPU → Загрузка, %**. Компонент и показатель видны в заголовке карточки. Размер задаётся перетаскиванием на полосе. Полноразмерный виджет использует значок 16 и шрифт 14 логических пикселей с учётом масштаба Windows.
-
-| Компонент | Проценты | Текущее значение и максимум | Температура |
-| --- | --- | --- | --- |
-| CPU | Загрузка по счётчикам Windows | Средняя текущая частота логических процессоров и максимальная частота, сообщённая Windows, в ГГц | Температура AMD Ryzen поступает автоматически от сборщика при установленном Ryzen Master SDK. |
-| GPU | Загрузка первой видеокарты NVIDIA | Частота графического ядра и максимум по данным NVML, в ГГц | Температура графического ядра из драйвера NVIDIA. |
-| ОЗУ | Доля занятой доступной Windows памяти | Занятая память и объём установленных модулей | Наибольшее показание датчика DIMM, если его публикует Libre Hardware Monitor через WMI. |
-| VRAM | Доля занятой выделенной видеопамяти NVIDIA | Занятая и общая видеопамять | Отдельный датчик видеопамяти, если его предоставляет NVML. |
-| SSD и HDD | Доля занятого места на томах выбранного диска | Занятое и суммарное место на доступных форматированных томах | Показание счётчика надёжности накопителя, если его предоставляет Windows. |
-
-Для накопителя выберите первый доступный диск нужного типа или закрепите конкретный диск. Список обновляется после опроса Windows. Для объёмов используется 1 ГБ = 1024³ байт. Реальный ноль выводится числом, отсутствующее показание — тире.
-
-## Источники данных
-
-Для Logitech приложение напрямую опрашивает активные устройства приёмника через USB HID. Название, тип и заряд поступают от самого устройства. Для Bluetooth приложение запрашивает подключённые устройства через Windows.Devices.Bluetooth и сопоставляет свойства батареи узлов Plug and Play по идентификатору контейнера или Bluetooth-адресу. Для наушников, мышей, телефонов, клавиатур и колонок оно выбирает контурный значок Segoe Fluent Icons по категории устройства в Windows. Для остальных устройств или при отсутствии символа в шрифте используется системная миниатюра DeviceInformation.GetGlyphThumbnailAsync. На панели задач фон прозрачный, а цвет значков и процентов следует светлой или тёмной теме.
-
-## Настройки, обновление и удаление
-
-В папке `%LOCALAPPDATA%\TaskbarKit` находятся пользовательские файлы. Их можно скопировать для резервного хранения после выхода из приложения.
-
-| Файл | Содержимое |
+| Mode | On the taskbar |
 | --- | --- |
-| `widgets.txt` | Зоны, видимость и порядок виджетов, параметры карточек и выбор сетевых адаптеров. |
-| `order.txt` | Идентификаторы устройств, порядок и скрытые устройства. При первом запуске после переименования приложения поддерживается перенос старого списка из `WirelessChargeStatus`. |
-| `weather-city.txt` | Название города в UTF-8. Используется первая непустая строка. |
+| Icons and percentages | Device icon with the charge beside it. |
+| Icons only | Device icon. Hover for the percentage. |
+| Battery fill | The fully opaque part of the icon grows from the bottom as charge increases. At 0% the entire icon is translucent. An unknown charge adds a dash. |
+| Battery fill with percentage below | One row of device icons with the exact charge or a dash centered below each. |
 
-При открытии прежнего файла раскладки две строки сети и выбранные показатели CPU, GPU и памяти превращаются в отдельные карточки с прежней стороной и видимостью. После первого изменения редактор сохраняет новый формат.
+Enable **Two rows** in any of the first three modes to stack the first two devices in one column, the next two in another, and so on. The default is one row. To mix presentations, add a second battery widget. New groups start empty. Each group has its own device selection and display mode, and all groups share the device order.
 
-При переходе с ToolarKit или TaskBarBoe программа копирует три файла настроек в профиль TaskbarKit, сохраняя уже существующие файлы. Активная запись автозагрузки переносится на новый EXE, отключённая остаётся выключенной. Завершите прежнюю версию через меню трея перед первым запуском TaskbarKit.
+Under **Device order**, drag a device by its handle or name. The insertion line marks its destination. Clear a checkbox to hide a device and select it to restore it. Hidden and reconnected devices keep their positions after a restart. New devices go at the end.
 
-**Обновление.** Закройте редактор, выберите **Выход** в меню трея и распакуйте новый комплект в папку приложения. Запустите обновлённый EXE. Если перенесли его в другую папку, включите автозапуск заново из новой копии. Запись текущего пользователя находится в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` под именем `TaskbarKit`.
+**On click** applies to all devices in a group. The default opens the Bluetooth menu in Windows Quick Settings. Select **None** to disable the action. Right-click a widget or the tray icon for **Widget editor…**, **Refresh** and **Exit**. The tray icon remains available with no devices connected. If space is tight or Windows prevents embedding in Explorer, widgets appear above the taskbar and move aside for Quick Settings.
 
-**Удаление.** Выключите автозапуск в редакторе и завершите приложение через меню трея. Удалите папку с распакованной программой. Для полного сброса личных настроек можно также удалить папку `%LOCALAPPDATA%\TaskbarKit`.
+## Widget editor
 
-## Если показаний нет
+Select a panel on the taskbar map to view its settings and widgets. The map includes panels assigned to disconnected monitors. Double-click a panel to rename it. Drag panels to reorder them or move them across **Start and apps**. Moving that block to the left edge or center changes Windows taskbar alignment for the current user. The notification area and clock stay on the right.
 
-- **Редактор не открывается.** Проверьте, что `Editor\TaskbarKit.Editor.exe` и файлы XAML из архива лежат рядом внутри папки `Editor`. Установите Windows App Runtime 2.7 для x64 и откройте редактор из трея. [Страница загрузки Microsoft](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads).
-- **Пропало устройство.** В редакторе откройте **Заряд устройств**, проверьте галочку у имени и выберите **Обновить** в меню трея. Для проверки запустите в PowerShell из папки приложения `.\TaskbarKit.exe --list | Out-String`. Команда показывает устройства с учётом сохранённой видимости.
-- **Сеть показывает тире.** Проверьте выбранный адаптер и дождитесь двух замеров после подключения. Нулевая скорость означает, что адаптер доступен и в этом интервале трафика не было.
-- **Нет температуры CPU или данных GPU.** Для Ryzen проверьте установку AMD Ryzen Master SDK и доступ к датчикам в редакторе. Для показаний NVIDIA нужен драйвер с NVML. Данные берутся с первого адаптера NVIDIA. Остальные виджеты можно использовать независимо.
-- **Погода не обновляется.** Проверьте город в `weather-city.txt`, доступ к интернету и выбранный источник. Для поиска координат приложение отправляет название города в Open-Meteo Geocoding, затем запрашивает погоду по координатам у выбранного поставщика через системный `curl.exe`.
+**Add panel** creates an empty panel. Select **All displays**, **Primary display** or individual displays. To put the left panel on a second monitor only, select that display and clear the others. Monitor selections survive disconnection. Panel placement and widget order are shared across the selected displays. Adjacent left-aligned panels sit together at the left edge. Right-aligned panels group at the right edge in their configured order.
+
+Each panel has its own alignment and **Add widget** menu. Right-click a panel on the map to clone or remove it. The clone appears beside the original with independent settings, widgets and device selections. Removing a panel that contains widgets requires confirmation.
+
+Click a widget to configure it. Drag it within a strip or onto another panel on the map. Drop at the center height for a full-height column or near the top or bottom for a half-height widget. Drop on the upper or lower half of an existing widget to stack two readings. Drop at the side of a column to insert a separate one. Empty halves survive a restart. **Add widget → Spacer** inserts an 8-pixel gap at 100% scale across both rows. Drag the **↔** tile to place it.
+
+A battery group moves as one widget. Switch **Show on taskbar** off to keep a hidden widget in the editor. **Remove from panel** or the **Remove widget** context command deletes that instance. Weather, network and hardware widgets have a separate icon switch. Where configured, clicking a hardware widget opens the selected Task Manager section.
+
+Use Tab to focus a widget. **Ctrl+←/→** reorders columns, **Ctrl+↑/↓** selects a half, **Ctrl+Enter** uses the full height and **Ctrl+Tab** moves the widget to another panel.
+
+**Start TaskbarKit when I sign in** saves the running executable’s path for the current user. On the first manual launch, approve the administrator prompt to install the sensor collector in Program Files. TaskbarKit starts it through Task Scheduler on subsequent launches. To retry after cancelling or to update the collector, choose **Set up sensor access**. Installation requires an administrator account.
+
+## Weather
+
+For a full-height widget, select **Layout → One line** for a large temperature or **Two lines** for temperature and conditions. Half-height widgets show the temperature. The icon is optional. Widgets sharing a provider use the shortest interval selected for that provider.
+
+The defaults are Tambov, Yandex Weather and a 15-minute refresh interval. Enter a city name in UTF-8 in `%LOCALAPPDATA%\TaskbarKit\weather-city.txt` and choose **Refresh**. TaskbarKit resolves the coordinates with Open-Meteo Geocoding and fetches current conditions from the selected provider. **On click** opens Yandex Weather for that location by default. Choose **None** to disable it. The reading provider is selected separately.
+
+Available intervals are 5, 15, 30 and 60 minutes. After a failed request TaskbarKit retries in two minutes and can show the last reading for up to an hour. Its tooltip indicates that the refresh failed.
+
+## Network speed
+
+Each **Connection** widget tracks one adapter. Choose automatic VPN, Ethernet or Wi-Fi selection, or pin an adapter by name. TaskbarKit saves its Windows identifier. Compact mode shows download / upload, for example **17 / 7.9 KB/s**. Full-height mode shows download (↓) above upload (↑). Both use the same decimal unit (1 KB = 1,000 bytes), and the widget keeps a fixed width.
+
+Counters update once a second. A dash appears while disconnected or before two samples are available. Zero means the adapter reported no traffic in the interval. Click actions include Speedtest, Task Manager’s network graph and **None**.
+
+## Hardware readings
+
+Choose **CPU**, **GPU**, **RAM**, **VRAM**, **SSD** or **HDD** from **Add widget**, then select a reading. For example, add **CPU → Temperature** and **CPU → Load, %** as separate widgets. Each title identifies the component and reading. Drag to resize. Full-height widgets use a 16-pixel icon and 14-pixel text in logical pixels, scaled for Windows DPI. Memory temperature cards from older layouts are preserved.
+
+| Component | Percentage | Current and maximum | Temperature |
+| --- | --- | --- | --- |
+| CPU | Windows CPU load | Average current logical processor clock and Windows-reported maximum, in GHz | AMD Ryzen collector with Ryzen Master SDK installed |
+| GPU | Load on the first NVIDIA GPU | Graphics clock and maximum from NVML, in GHz | GPU core temperature from the NVIDIA driver |
+| RAM | Share of usable Windows memory in use | Used memory and installed module capacity | Highest DIMM sensor reading published by Libre Hardware Monitor through WMI |
+| VRAM | Dedicated NVIDIA memory in use | Used and total dedicated memory | Separate memory sensor when provided by NVML |
+| SSD and HDD | Occupied space on the selected disk’s volumes | Used and total space across accessible formatted volumes | Storage reliability counter when provided by Windows |
+
+For storage, choose the first available drive of the selected type or pin a specific drive. The list refreshes after Windows is polled. Capacity figures use 1 GB = 1024³ bytes. An actual zero is shown as a number and a missing reading as a dash.
+
+## Device data sources
+
+For Logitech receivers, TaskbarKit polls active devices directly over USB HID for their name, type and charge. For Bluetooth, it queries Windows.Devices.Bluetooth and matches Plug and Play battery properties by container ID or Bluetooth address. Headphones, mice, phones, keyboards and speakers use a Segoe Fluent Icons outline for their Windows category. Other devices use the system thumbnail from DeviceInformation.GetGlyphThumbnailAsync. If an icon is unavailable, the first letter of the device name is shown. Icons and percentages follow the taskbar theme on a transparent background.
+
+## Settings, updates and removal
+
+Exit the application before backing up these files in `%LOCALAPPDATA%\TaskbarKit`.
+
+| File | Contents |
+| --- | --- |
+| `widgets.txt` | Language preference, panels, visibility, widget order, card options and adapter selection. |
+| `order.txt` | Device identifiers, order and hidden devices. An older WirelessChargeStatus list can be imported on first launch. |
+| `weather-city.txt` | UTF-8 city name. The first nonempty line is used. |
+
+When opening an older layout, TaskbarKit converts its two network rows and selected CPU, GPU and memory readings into separate cards with their original side and visibility. The first edit saves the new layout format. Layouts without a language preference use **System default**.
+
+When upgrading from ToolarKit or TaskBarBoe, exit the previous version first. TaskbarKit copies the three settings files into its profile while preserving existing files there. An enabled startup entry moves to the new EXE and a disabled entry stays disabled.
+
+To **update**, close the editor, choose **Exit** in the tray, extract the new package into the application folder and run the updated EXE. If you move it, enable startup again from the new location. The current user’s registration is named `TaskbarKit` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+
+To **uninstall**, disable startup in the editor, exit via the tray and delete the extracted folder. To reset personal settings, also remove `%LOCALAPPDATA%\TaskbarKit`.
+
+## Troubleshooting
+
+- **Editor will not open.** Keep `TaskbarKit.Editor.exe` and the archive’s XAML resources together inside `Editor\` next to the main EXE. Install Windows App Runtime 2.7 x64, then open the editor from the tray. [Microsoft downloads](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads).
+- **Missing device.** Check its selection under **Device batteries** and choose **Refresh**. In PowerShell, run `.\TaskbarKit.exe --list | Out-String` from the application folder to list devices that pass the saved visibility settings.
+- **Network displays a dash.** Check the adapter and wait for two samples after connection.
+- **Missing CPU temperature or GPU readings.** For Ryzen, check the AMD Ryzen Master SDK installation and sensor access in the editor. NVIDIA readings require a driver with NVML and use the first NVIDIA adapter. Other widgets operate independently.
+- **Weather does not update.** Check the city file, internet access and selected provider. TaskbarKit uses the system `curl.exe` to resolve the city and request current weather.
