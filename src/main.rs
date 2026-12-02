@@ -21,6 +21,26 @@ mod widgets;
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next();
+    if mode.as_ref().is_some_and(|arg| arg == "--install-sensors") {
+        if let Err(e) = hardware::install_sensor_task() {
+            let msg: Vec<_> = format!("Не удалось настроить запуск датчиков: {e}\0")
+                .encode_utf16()
+                .collect();
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                    std::ptr::null_mut(),
+                    msg.as_ptr(),
+                    windows_sys::core::w!("TaskbarKit"),
+                    0x10,
+                );
+            }
+        }
+        return;
+    }
+    if mode.as_ref().is_some_and(|arg| arg == "--sensor-worker") {
+        hardware::sensor_worker();
+        return;
+    }
     if mode.as_ref().is_some_and(|a| a == "--taskmgr-graph") {
         if let Some(pid) = args.next().and_then(|n| n.to_str()?.parse().ok())
             && let Some(graph) = args.next()
@@ -63,7 +83,8 @@ fn main() {
         Ok(mut list) => {
             let mut order = order::Order::load();
             order.apply(&mut list);
-            list.retain(|d| order.is_visible(&d.id));
+            let settings = widgets::Settings::load();
+            list.retain(|d| settings.shows_device(&d.id, order.is_visible(&d.id)));
             println!("Отображается устройств: {}", list.len());
             for d in list {
                 println!(
@@ -71,7 +92,7 @@ fn main() {
                     d.name,
                     d.charge(),
                     match d.source {
-                        devices::Source::Receiver(_) => "USB Logitech",
+                        devices::Source::Receiver => "USB Logitech",
                         devices::Source::Bluetooth => "Bluetooth",
                     }
                 );

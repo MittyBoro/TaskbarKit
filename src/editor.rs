@@ -1,11 +1,13 @@
-use crate::network;
 use crate::{
-    hardware, startup,
-    widgets::{Field, Settings, Widget},
+    hardware,
+    paint::Preview,
+    startup,
+    widgets::{Entry, Field, Settings, Slot, Widget},
 };
+use crate::{network, order::DeviceOption};
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     process::{Child, Command, Stdio},
     ptr::{null, null_mut},
     sync::atomic::{AtomicU32, Ordering},
@@ -44,9 +46,20 @@ unsafe extern "system" fn activate(hwnd: HWND, pid: LPARAM) -> i32 {
 }
 
 // Only the tray process launches the editor. Its inherited pipes disappear when either end exits.
+pub enum DeviceEdit {
+    Move(String, String),
+    SetVisible(String, bool),
+}
+
 pub struct DeviceRequest {
-    pub movement: Option<(String, String)>,
-    pub reply: Sender<(Vec<(String, String)>, Option<String>)>,
+    pub entries: Vec<Entry>,
+    pub edit: Option<DeviceEdit>,
+    pub reply: Sender<(
+        Vec<DeviceOption>,
+        hardware::Storage,
+        Preview,
+        Option<String>,
+    )>,
 }
 
 pub fn open(requests: Sender<DeviceRequest>) {
@@ -92,172 +105,356 @@ pub fn open(requests: Sender<DeviceRequest>) {
         EDITOR_PID.store(0, Ordering::Release);
         if let Err(e) = session {
             report(&format!("Ошибка связи с редактором: {e}"));
-        } else if status.is_ok_and(|s| !s.success()) {
-            report("Редактор завершился с ошибкой. Проверьте наличие Windows App Runtime 2.7 x64.");
+        } else if let Ok(status) = status
+            && !status.success()
+        {
+            report(&format!("Редактор завершился с ошибкой ({status})."));
         }
     });
 }
 
-fn snapshot(s: &Settings, devices: &[(String, String)], error: Option<String>) -> Value {
+fn card(
+    settings: &Settings,
+    entry: Entry,
+    devices: &[DeviceOption],
+    storage: &hardware::Storage,
+    sources: &[(network::Source, String)],
+    preview: Value,
+) -> Value {
+    let widget = entry.widget;
+    let mut fields: Vec<_> = entry
+        .editable_fields()
+        .map(|field| {
+            let choices: Vec<_> = field
+                .choices()
+                .iter()
+                .map(|&(key, label)| json!({"key":key,"label":label}))
+                .collect();
+            json!({"key":field.key(),"label":field.label(),"selected":entry.prefs.index(field),
+                "hidden":field==Field::BatteryTwoRows && entry.prefs.charge_below(),
+                "checkbox":matches!(field, Field::Icon|Field::BatteryTwoRows),"choices":choices})
+        })
+        .collect();
+    let mut label = entry.label();
+    if widget == Widget::Network {
+        let selected = sources
+            .iter()
+            .position(|(source, _)| *source == entry.source)
+            .unwrap_or(0);
+        label = format!("Сеть · {}", sources[selected].1);
+        let choices: Vec<_> = sources
+            .iter()
+            .map(|(s, label)| json!({"key":s.key(),"label":label}))
+            .collect();
+        fields.insert(
+            0,
+            json!({"key":"source","label":"Подключение","selected":selected,"choices":choices}),
+        );
+    }
+    if widget == Widget::Hardware && matches!(entry.prefs.key(Field::Component), "ssd" | "hdd") {
+        let mut disks = vec![json!({"key":"auto","label":"Первый доступный диск"})];
+        for disk in storage
+            .disks
+            .iter()
+            .filter(|d| d.kind == entry.prefs.key(Field::Component))
+        {
+            disks.push(json!({"key":disk.id.to_string(),"label":disk.name}));
+        }
+        let selected = entry.disk.map_or(0, |id| {
+            let key = id.to_string();
+            disks
+                .iter()
+                .position(|d| d["key"] == key)
+                .unwrap_or_else(|| {
+                    disks.push(json!({"key":key,"label":"Диск недоступен"}));
+                    disks.len() - 1
+                })
+        });
+        fields.insert(
+            0,
+            json!({"key":"disk","label":"Накопитель","selected":selected,"choices":disks}),
+        );
+    }
+    let glyph = match widget {
+        Widget::Network => entry.source.glyph(),
+        Widget::Hardware => match entry.prefs.key(Field::Reading) {
+            "temperature" => "\u{e9ca}",
+            _ if matches!(entry.prefs.key(Field::Component), "ssd" | "hdd") => "\u{eda2}",
+            _ => "\u{e9d2}",
+        },
+        _ => widget.glyph(),
+    };
+    json!({"slot":entry.slot.key(),"battery":widget==Widget::Batteries,"spacer":widget==Widget::Spacer,"preview":preview,
+           "key":entry.id.to_string(),"label":label,"glyph":glyph,
+            "panel":entry.panel,"enabled":entry.enabled,"fields":fields,
+            "devices":(widget==Widget::Batteries).then(||devices.iter().map(|d|json!({"id":d.id,"name":d.name,"visible":settings.selections.get(&entry.id).map_or(d.visible, |ids| ids.contains(&d.id))})).collect::<Vec<_>>())})
+}
+
+fn snapshot(
+    s: &Settings,
+    devices: &[DeviceOption],
+    storage: &hardware::Storage,
+    preview: &Preview,
+    error: Option<String>,
+) -> Value {
+    let selected: Vec<_> = s
+        .entries
+        .iter()
+        .filter(|e| e.widget == Widget::Network)
+        .map(|e| e.source)
+        .collect();
+    let sources = network::choices(&selected);
     let cards: Vec<_> = s
         .entries
         .iter()
-        .map(|entry| {
-            let widget = entry.widget;
-            let mut fields: Vec<_> = Field::fields(widget)
-                .iter()
-                .map(|&field| {
-                    let choices: Vec<_> = field
-                        .choices()
-                        .iter()
-                        .map(|&(key, label)| json!({ "key": key, "label": label }))
-                        .collect();
-                    json!({
-                        "key": field.key(),
-                        "label": field.label(),
-                        "selected": s.preferences.index(field),
-                        "choices": choices,
-                        "checkbox": crate::widgets::Metric::ALL.iter().any(|m| m.field() == field),
-                    })
-                })
-                .collect();
-            if widget == Widget::Network {
-                let sources = network::choices(s.network);
-                let choices: Vec<_> = sources
-                    .iter()
-                    .map(|(source, label)| json!({"key":source.key(),"label":label}))
-                    .collect();
-                for (i, key) in network::ROW_KEYS.into_iter().enumerate() {
-                    let selected = sources
-                        .iter()
-                        .position(|(source, _)| *source == s.network[i]);
-                    fields.insert(
-                        i,
-                        json!({"key":key, "label":(["Верхняя строка","Нижняя строка"][i]),
-                        "selected":selected.unwrap_or(0), "choices":choices}),
-                    );
+        .zip(preview.images(s))
+        .map(|(entry, image)| card(s, *entry, devices, storage, &sources, image))
+        .collect();
+    let mut library = Vec::new();
+    for widget in Widget::ALL {
+        if widget == Widget::Hardware {
+            for &(key, label) in Field::Component.choices() {
+                for (_, (reading, caption)) in Entry::library_readings(key) {
+                    library.push(json!({"key":key, "label":label, "reading":{"key":reading,"label":caption}}));
                 }
             }
-            json!({
-                "key": widget.key(),
-                "label": widget.label(),
-                "glyph": widget.glyph(),
-                "right": entry.right,
-                "enabled": entry.enabled,
-                "sensor": widget == Widget::Processors,
-                "fields": fields,
-                "devices": (widget == Widget::Batteries).then(|| devices.iter()
-                    .map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()),
-            })
-        })
-        .collect();
+        } else {
+            library.push(json!({"key":widget.key(),"label":widget.label()}));
+        }
+    }
     let startup = startup::enabled();
     let error = error.or_else(|| startup.as_ref().err().map(|e| e.to_string()));
-    json!({"cards":cards,"startup":startup.ok(),"error":error})
+    let monitors: Vec<_> = crate::taskbar::screens()
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let (key, label) = m.identity();
+            json!({"key":key,"label":if i==0 {format!("{label} · основной")} else {label}})
+        })
+        .collect();
+    json!({"monitors":monitors,"start":crate::taskbar::start_alignment().ok(),"panels":s.panels.iter().map(|p|json!({"id":p.id,"name":p.name,"right":p.right,"scope":p.monitors.json().as_str().unwrap_or("selected"),"screens":match &p.monitors {crate::widgets::Monitors::Selected(ids)=>ids.iter().cloned().collect::<Vec<_>>(),_=>vec![]},"align":p.align.key()})).collect::<Vec<_>>(),"cards":cards,"library":library,"startup":startup.ok(),"error":error})
+}
+
+fn panel_id(cmd: &Value) -> io::Result<usize> {
+    cmd["panel"]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(|| io::Error::other("Не выбрана панель"))
 }
 
 fn change(s: &mut Settings, cmd: &Value) -> io::Result<()> {
     let bad = || io::Error::other("Некорректная команда редактора");
-    let id = || {
-        Widget::ALL
-            .into_iter()
-            .find(|w| Some(w.key()) == cmd["key"].as_str())
-            .ok_or_else(bad)
-    };
+    let key = cmd["key"].as_str().unwrap_or_default();
+    let id = || key.parse::<u64>().map_err(|_| bad());
     let flag = || cmd["enabled"].as_bool().ok_or_else(bad);
     match cmd["op"].as_str() {
+        Some("map-order") => {
+            let order: Vec<i64> =
+                serde_json::from_value(cmd["order"].clone()).map_err(|_| bad())?;
+            let old = crate::taskbar::start_alignment()?;
+            let align = s.apply_map_order(&order).ok_or_else(bad)?;
+            if old != align {
+                crate::taskbar::set_start_alignment(align)?;
+                if let Err(e) = s.save() {
+                    crate::taskbar::set_start_alignment(old)?;
+                    return Err(e);
+                }
+                notify_reload();
+                return Ok(());
+            }
+        }
+        Some("panel-add") => {
+            let id = s
+                .panels
+                .iter()
+                .map(|p| p.id)
+                .max()
+                .unwrap_or(1)
+                .checked_add(1)
+                .ok_or_else(bad)?;
+            s.panels.push(crate::widgets::Panel::new(id, true));
+        }
+        Some("panel-clone") => {
+            let devices = crate::order::Order::load().visible_ids();
+            s.clone_panel(panel_id(cmd)?, &devices).ok_or_else(bad)?;
+        }
+        Some("panel-remove") => s.remove_panel(panel_id(cmd)?).ok_or_else(bad)?,
+        Some("panel") => {
+            let p = s
+                .panels
+                .iter_mut()
+                .find(|p| Some(p.id as u64) == cmd["panel"].as_u64())
+                .ok_or_else(bad)?;
+            match key {
+                "name" => {
+                    let name = cmd["value"].as_str().ok_or_else(bad)?.trim();
+                    if name.is_empty() || name.chars().any(char::is_control) {
+                        return Err(bad());
+                    }
+                    p.name = Some(name.to_owned());
+                }
+                "screens" => {
+                    p.monitors = crate::widgets::Monitors::parse(
+                        &serde_json::from_str(cmd["value"].as_str().ok_or_else(bad)?)
+                            .map_err(|_| bad())?,
+                    )
+                    .ok_or_else(bad)?
+                }
+                "align" => {
+                    p.align = cmd["value"]
+                        .as_str()
+                        .and_then(crate::widgets::Align::parse)
+                        .ok_or_else(bad)?
+                }
+                _ => return Err(bad()),
+            }
+        }
         Some("refresh") => return Ok(()),
         Some("startup") => return startup::set(flag()?),
         Some("sensor") => {
-            hardware::request_cpu(null_mut());
-            return Ok(());
+            return hardware::start_sensors(true, false);
         }
-        Some("toggle") => {
-            let widget = id()?;
-            s.entries
-                .iter_mut()
-                .find(|e| e.widget == widget)
-                .ok_or_else(bad)?
-                .enabled = flag()?;
-        }
-        Some("move") => {
-            let before = if cmd["before"].is_null() {
-                None
-            } else {
-                Some(
-                    Widget::ALL
-                        .into_iter()
-                        .find(|w| Some(w.key()) == cmd["before"].as_str())
-                        .ok_or_else(bad)?,
-                )
-            };
-            s.move_before(id()?, cmd["right"].as_bool().ok_or_else(bad)?, before);
-        }
-        Some("option") if network::ROW_KEYS.contains(&cmd["key"].as_str().unwrap_or_default()) => {
-            let i = network::ROW_KEYS
-                .iter()
-                .position(|key| Some(*key) == cmd["key"].as_str())
-                .ok_or_else(bad)?;
-            s.network[i] = cmd["value"]
+        Some("show-device") => {
+            let group = cmd["target"]
                 .as_str()
-                .and_then(network::Source::parse)
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(bad)?;
+            let ids = s.selections.get_mut(&group).ok_or_else(bad)?;
+            if flag()? {
+                ids.insert(key.into());
+            } else {
+                ids.remove(key);
+            }
+        }
+        Some("add") => {
+            s.add(key, cmd["value"].as_str(), panel_id(cmd)?)
                 .ok_or_else(bad)?;
         }
-        Some("option") => {
-            let f = Field::ALL
-                .into_iter()
-                .find(|f| Some(f.key()) == cmd["key"].as_str())
-                .ok_or_else(bad)?;
-            let index = f
-                .choices()
-                .iter()
-                .position(|&(k, _)| Some(k) == cmd["value"].as_str())
-                .ok_or_else(bad)?;
-            s.preferences.set(f, index);
+        Some("remove" | "toggle" | "option" | "move") => {
+            let id = id()?;
+            let at = s.entries.iter().position(|e| e.id == id).ok_or_else(bad)?;
+            match cmd["op"].as_str() {
+                Some("remove") => {
+                    s.remove(at);
+                    s.selections.remove(&id);
+                }
+                Some("toggle") => s.entries[at].enabled = flag()?,
+                Some("move") => {
+                    let panel = panel_id(cmd)?;
+                    let anchor = |name: &str| {
+                        cmd[name]
+                            .as_str()
+                            .map(|key| key.parse::<u64>().map_err(|_| bad()))
+                            .transpose()
+                    };
+                    let slot = cmd["slot"].as_str().and_then(Slot::parse).ok_or_else(bad)?;
+                    s.place(id, panel, slot, anchor("before")?, anchor("target")?)
+                        .ok_or_else(bad)?;
+                }
+                _ => {
+                    let e = &mut s.entries[at];
+                    let field = cmd["target"].as_str().ok_or_else(bad)?;
+                    let value = cmd["value"].as_str().ok_or_else(bad)?;
+                    if field == "source" && e.widget == Widget::Network {
+                        e.source = network::Source::parse(value).ok_or_else(bad)?;
+                    } else if field == "disk"
+                        && e.widget == Widget::Hardware
+                        && matches!(e.prefs.key(Field::Component), "ssd" | "hdd")
+                    {
+                        e.disk = if value == "auto" {
+                            None
+                        } else {
+                            Some(value.parse().map_err(|_| bad())?)
+                        };
+                    } else {
+                        let f = e
+                            .editable_fields()
+                            .find(|f| f.key() == field)
+                            .ok_or_else(bad)?;
+                        let index = f
+                            .choices()
+                            .iter()
+                            .position(|v| v.0 == value)
+                            .ok_or_else(bad)?;
+                        e.prefs.set(f, index);
+                    }
+                }
+            }
         }
         _ => return Err(bad()),
     }
     s.save()?;
+    notify_reload();
+    Ok(())
+}
+fn notify_reload() {
     unsafe {
         let hwnd = FindWindowW(w!("TaskbarKit.TaskbarStrip"), null());
         if !hwnd.is_null() {
             PostMessageW(hwnd, RELOAD_SETTINGS, 0, 0);
         }
     }
-    Ok(())
 }
 
 fn communicate(child: &mut Child, requests: Sender<DeviceRequest>) -> io::Result<()> {
-    let mut output = child.stdin.take().unwrap();
+    let mut output = BufWriter::new(child.stdin.take().unwrap());
     let mut state = Settings::load();
-    let send =
-        |out: &mut std::process::ChildStdin, state: &Settings, movement, error: Option<String>| {
-            let (reply, result) = mpsc::channel();
-            requests
-                .send(DeviceRequest { movement, reply })
-                .map_err(io::Error::other)?;
-            let (devices, order_error) = result.recv().map_err(io::Error::other)?;
-            serde_json::to_writer(&mut *out, &snapshot(state, &devices, error.or(order_error)))?;
-            out.write_all(b"\n")?;
-            out.flush()
-        };
+    let send = |out: &mut BufWriter<std::process::ChildStdin>,
+                state: &Settings,
+                edit,
+                error: Option<String>| {
+        let (reply, result) = mpsc::channel();
+        requests
+            .send(DeviceRequest {
+                entries: state.entries.clone(),
+                edit,
+                reply,
+            })
+            .map_err(io::Error::other)?;
+        let (devices, storage, preview, order_error) = result.recv().map_err(io::Error::other)?;
+        serde_json::to_writer(
+            &mut *out,
+            &snapshot(state, &devices, &storage, &preview, error.or(order_error)),
+        )?;
+        out.write_all(b"\n")?;
+        out.flush()
+    };
     send(&mut output, &state, None, None)?;
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {
         let mut next = state.clone();
-        let mut movement = None;
+        let mut edit = None;
         let result = serde_json::from_str::<Value>(&line?)
             .map_err(io::Error::other)
             .and_then(|cmd| {
-                if cmd["op"] == "move-device" {
-                    let keys = cmd["key"]
+                let key = |field: &str| {
+                    cmd[field]
                         .as_str()
-                        .zip(cmd["target"].as_str())
-                        .ok_or_else(|| io::Error::other("Не указано устройство"))?;
-                    movement = Some((keys.0.to_owned(), keys.1.to_owned()));
-                    Ok(())
-                } else {
-                    change(&mut next, &cmd)
-                }
+                        .map(str::to_owned)
+                        .ok_or_else(|| io::Error::other("Не указано устройство"))
+                };
+                edit = match cmd["op"].as_str() {
+                    Some("move-device") => Some(DeviceEdit::Move(key("key")?, key("target")?)),
+                    Some("show-device")
+                        if cmd["target"]
+                            .as_str()
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .is_some_and(|id| {
+                                next.entries
+                                    .iter()
+                                    .any(|e| e.id == id && e.widget == Widget::Batteries)
+                                    && !next.selections.contains_key(&id)
+                            }) =>
+                    {
+                        Some(DeviceEdit::SetVisible(
+                            key("key")?,
+                            cmd["enabled"]
+                                .as_bool()
+                                .ok_or_else(|| io::Error::other("Не указана видимость"))?,
+                        ))
+                    }
+                    _ => return change(&mut next, &cmd),
+                };
+                Ok(())
             });
         let error = match result {
             Ok(()) => {
@@ -266,7 +463,7 @@ fn communicate(child: &mut Child, requests: Sender<DeviceRequest>) -> io::Result
             }
             Err(e) => Some(e.to_string()),
         };
-        send(&mut output, &state, movement, error)?;
+        send(&mut output, &state, edit, error)?;
     }
     Ok(())
 }

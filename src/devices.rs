@@ -25,7 +25,7 @@ pub const GLYPH_SIZE: usize = 48;
 #[derive(Copy, Clone, PartialEq)]
 pub enum Source {
     Bluetooth,
-    Receiver(crate::logitech::Software),
+    Receiver,
 }
 
 #[derive(Clone, PartialEq)]

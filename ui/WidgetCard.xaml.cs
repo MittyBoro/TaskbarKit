@@ -2,7 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using Windows.ApplicationModel.DataTransfer;
+using Microsoft.UI.Xaml.Media;
 
 namespace TaskbarKit.Editor;
 
@@ -10,50 +10,55 @@ public sealed partial class WidgetCard : UserControl
 {
     private readonly Action<Edit> send;
     private readonly Dictionary<string, ComboBox> fields = new();
-    private readonly Dictionary<string, CheckBox> checks = new();
+    private readonly Dictionary<string, (CheckBox Control, Border Row)> checks = new();
     private bool syncing;
-    private Button? deviceTarget;
+    private readonly Reorder reorder;
     internal Card Model { get; private set; }
-    internal static WidgetCard? Dragged { get; private set; }
-    internal bool Expanded { get => Details.IsExpanded; set => Details.IsExpanded = value; }
 
-    internal WidgetCard(Card model, Action<Edit> send)
+    internal WidgetCard(Card model, Action<Edit> send, Reorder reorder)
     {
         this.send = send;
+        this.reorder = reorder;
         Model = model;
         InitializeComponent();
         Icon.Glyph = model.Glyph;
         NameLabel.Text = model.Label;
-        AutomationProperties.SetName(Details, model.Label);
         AutomationProperties.SetName(VisibilitySwitch, model.Label);
         foreach (var field in model.Fields)
         {
             if (field.Checkbox)
             {
                 var check = new CheckBox { Content = field.Label };
-                check.Click += (_, _) => send(new Edit("option", field.Key, check.IsChecked == true ? "on" : "off"));
-                checks.Add(field.Key, check);
-                Options.Children.Add(check);
+                check.Click += (_, _) => send(new Edit("option", Model.Key, check.IsChecked == true ? "on" : "off", Target: field.Key));
+                var checkRow = CardRow(check);
+                checks.Add(field.Key, (check, checkRow));
+                Options.Children.Add(checkRow);
                 continue;
             }
-            var combo = new ComboBox { Header = field.Label, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var row = new Grid {ColumnSpacing=16};
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
+            row.Children.Add(new TextBlock {Text=field.Label,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap});
+            var combo = new ComboBox {MinWidth=160,MaxWidth=320};
+            AutomationProperties.SetName(combo,field.Label);
+            Grid.SetColumn(combo,1);
+            row.Children.Add(combo);
             foreach (var option in field.Choices) combo.Items.Add(option.Label);
             combo.SelectionChanged += (_, _) =>
             {
                 if (!syncing && combo.SelectedIndex >= 0)
-                    send(new Edit("option", field.Key, Model.Fields.First(f => f.Key == field.Key).Choices[combo.SelectedIndex].Key));
+                    send(new Edit("option", Model.Key, Model.Fields.First(f => f.Key == field.Key).Choices[combo.SelectedIndex].Key, Target: field.Key));
             };
             fields.Add(field.Key, combo);
-            Options.Children.Add(combo);
+            Options.Children.Add(CardRow(row));
         }
-        if (model.Sensor)
-        {
-            var button = new Button { Content = "Включить датчик AMD Ryzen" };
-            button.Click += (_, _) => send(new Edit("sensor"));
-            Options.Children.Add(button);
-        }
+        var remove = new Button { Content = "Убрать с панели" };
+        remove.Click += (_, _) => send(new Edit("remove", Model.Key));
+        Options.Children.Add(CardRow(remove));
         Update(model);
     }
+
+    private static Border CardRow(UIElement control) => new() {Child=control,Style=(Style)Application.Current.Resources["SettingsCard"]};
 
     internal void Update(Card model)
     {
@@ -61,19 +66,34 @@ public sealed partial class WidgetCard : UserControl
         try
         {
             var devices = model.Devices ?? [];
-            if (!Devices.Children.OfType<Button>().Select(row => (ChargeDevice)row.Tag).SequenceEqual(devices))
+            var rows = Devices.Children.OfType<Grid>();
+            if (!rows.Select(row => ((ChargeDevice)row.Tag).Id).SequenceEqual(devices.Select(d => d.Id))
+                || !rows.Select(row => ((ChargeDevice)row.Tag).Name).SequenceEqual(devices.Select(d => d.Name)))
             {
                 Devices.Children.Clear();
                 foreach (var device in devices)
                     Devices.Children.Add(DeviceRow(device));
             }
+            foreach (var (row, device) in rows.Zip(devices))
+            {
+                row.Tag = device;
+                ((CheckBox)row.Children[0]).IsChecked = device.Visible;
+            }
             DeviceOrder.Visibility = devices.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             var previous = Model;
             Model = model;
+            Icon.Glyph = model.Glyph;
+            NameLabel.Text = model.Label;
+            AutomationProperties.SetName(VisibilitySwitch, model.Label);
             VisibilitySwitch.IsOn = model.Enabled;
             foreach (var field in model.Fields)
             {
-                if (field.Checkbox) checks[field.Key].IsChecked = field.Choices[field.Selected].Key == "on";
+                if (field.Checkbox)
+                {
+                    var (check, checkRow) = checks[field.Key];
+                    check.IsChecked = field.Choices[field.Selected].Key == "on";
+                    checkRow.Visibility = field.Hidden ? Visibility.Collapsed : Visibility.Visible;
+                }
                 else
                 {
                     var combo = fields[field.Key];
@@ -89,49 +109,33 @@ public sealed partial class WidgetCard : UserControl
         finally { syncing = false; }
     }
 
-    private Button DeviceRow(ChargeDevice device)
+    private Grid DeviceRow(ChargeDevice device)
     {
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(10, 5, 10, 5),
-            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        content.Children.Add(new FontIcon { Glyph = "\uE700", FontSize = 12 });
-        content.Children.Add(new TextBlock { Text = device.Name });
-        var row = new Button {
-            Content = content, Tag = device, HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(0)
-        };
-        AutomationProperties.SetName(row, device.Name);
-        // A captured pointer keeps this reorder inside the editor, including in elevated sessions.
-        uint? pointer = null;
-        content.AddHandler(PointerPressedEvent, new PointerEventHandler((_, args) => {
-            if (pointer == null && args.GetCurrentPoint(row).Properties.IsLeftButtonPressed &&
-                content.CapturePointer(args.Pointer))
-            {
-                pointer = args.Pointer.PointerId;
-                args.Handled = true;
-            }
-        }), true);
-        content.AddHandler(PointerMovedEvent, new PointerEventHandler((_, args) => {
-            if (pointer != args.Pointer.PointerId) return;
-            var target = DeviceAt(args.GetCurrentPoint(Devices).Position);
-            MarkTarget(target == row ? null : target);
-        }), true);
-        content.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, args) => {
-            if (pointer != args.Pointer.PointerId) return;
-            var target = DeviceAt(args.GetCurrentPoint(Devices).Position);
-            pointer = null;
-            MarkTarget(null);
-            content.ReleasePointerCapture(args.Pointer);
-            if (target?.Tag is ChargeDevice other && other.Id != device.Id)
-                send(new Edit("move-device", device.Id, Target: other.Id));
-            args.Handled = true;
-        }), true);
-        content.PointerCaptureLost += (_, _) => { pointer = null; MarkTarget(null); };
+        var row = new Grid { Tag = device, ColumnSpacing = 4 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        var check = new CheckBox { MinWidth = 0, IsChecked = device.Visible, Padding = new Thickness(0) };
+        AutomationProperties.SetName(check, device.Name);
+        check.Click += (_, _) => send(new Edit("show-device", device.Id, Target: Model.Key, Enabled: check.IsChecked == true));
+        row.Children.Add(check);
+
+        var handle = new Grid { ColumnSpacing = 8, MinHeight = 32, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        handle.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+        handle.ColumnDefinitions.Add(new ColumnDefinition());
+        handle.Children.Add(new FontIcon { Glyph = "\uE700", FontSize = 12 });
+        var label = new TextBlock { Text = device.Name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        Grid.SetColumn(label, 1);
+        handle.Children.Add(label);
+        Grid.SetColumn(handle, 1);
+        row.Children.Add(handle);
+        ToolTipService.SetToolTip(handle, "Перетащить устройство");
+        reorder.BindDevice(handle, row, Devices);
         row.KeyDown += (_, args) => {
             if (!Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)
                     .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) return;
             int delta = args.Key switch { Windows.System.VirtualKey.Up => -1, Windows.System.VirtualKey.Down => 1, _ => 0 };
             if (delta == 0 || Model.Devices is not { } devices) return;
-            int index = Array.IndexOf(devices, device) + delta;
+            int index = Array.FindIndex(devices, d => d.Id == device.Id) + delta;
             if (index >= 0 && index < devices.Length)
                 send(new Edit("move-device", device.Id, Target: devices[index].Id));
             args.Handled = true;
@@ -139,36 +143,9 @@ public sealed partial class WidgetCard : UserControl
         return row;
     }
 
-    private Button? DeviceAt(Windows.Foundation.Point point)
-    {
-        foreach (var row in Devices.Children.OfType<Button>())
-        {
-            var origin = row.TransformToVisual(Devices).TransformPoint(default);
-            if (point.X >= origin.X && point.X < origin.X + row.ActualWidth &&
-                point.Y >= origin.Y && point.Y < origin.Y + row.ActualHeight) return row;
-        }
-        return null;
-    }
-
-    private void MarkTarget(Button? row)
-    {
-        if (row == deviceTarget) return;
-        deviceTarget?.ClearValue(BorderThicknessProperty);
-        deviceTarget = row;
-        if (row != null) row.BorderThickness = new Thickness(2);
-    }
-
     private void OnToggled(object sender, RoutedEventArgs e)
     {
         if (!syncing && IsLoaded) send(new Edit("toggle", Model.Key, Enabled: VisibilitySwitch.IsOn));
     }
 
-    private void OnDragStarting(UIElement sender, DragStartingEventArgs args)
-    {
-        Dragged = this;
-        args.Data.SetText(Model.Key);
-        args.AllowedOperations = DataPackageOperation.Move;
-    }
-
-    private void OnDragCompleted(UIElement sender, DropCompletedEventArgs args) => Dragged = null;
 }

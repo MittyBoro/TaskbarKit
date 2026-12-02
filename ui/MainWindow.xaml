@@ -7,21 +7,34 @@
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
     <StackPanel Spacing="4">
-      <TextBlock Text="Виджеты" Style="{ThemeResource TitleTextBlockStyle}"/>
-      <TextBlock Text="Перетащите виджет, чтобы изменить порядок или сторону панели." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+      <TextBlock Text="Панель задач" Style="{ThemeResource TitleTextBlockStyle}"/>
+      <TextBlock Text="Перетащите панель виджетов на схеме. Блок «Пуск и приложения» можно переместить влево или в центр." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
     </StackPanel>
     <InfoBar Grid.Row="1" x:Name="Notice" Severity="Error" IsClosable="True"/>
-    <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-      <Grid ColumnSpacing="16">
-        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-        <StackPanel x:Name="LeftZone" Spacing="6" MinHeight="280" AllowDrop="True" Background="Transparent" DragOver="OnDragOver" Drop="OnDrop">
-          <TextBlock Text="Левая сторона" Style="{ThemeResource SubtitleTextBlockStyle}" Margin="0,0,0,6"/>
-        </StackPanel>
-        <StackPanel x:Name="RightZone" Grid.Column="1" Spacing="6" MinHeight="280" AllowDrop="True" Background="Transparent" DragOver="OnDragOver" Drop="OnDrop">
-          <TextBlock Text="Рядом с треем" Style="{ThemeResource SubtitleTextBlockStyle}" Margin="0,0,0,6"/>
-        </StackPanel>
-      </Grid>
+    <Grid Grid.Row="2">
+    <ScrollViewer x:Name="Scroller" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="18" Padding="0,0,8,4">
+        <Grid>
+          <Button Content="Добавить панель" HorizontalAlignment="Right" Click="OnAddPanel"/>
+        </Grid>
+        <Border Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="6">
+          <Grid MinHeight="52" ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid x:Name="TaskbarMap" ColumnSpacing="4" Background="Transparent"/>
+            <Border Grid.Column="1" Padding="8,4" VerticalAlignment="Center"><StackPanel Orientation="Horizontal" Spacing="6"><FontIcon FontSize="14" Glyph="&#xE701;"/><FontIcon FontSize="14" Glyph="&#xE767;"/><TextBlock x:Name="ClockLabel"/></StackPanel></Border>
+          </Grid>
+        </Border>
+        <Border Style="{StaticResource SettingsCard}"><StackPanel x:Name="PanelList" Spacing="12"/></Border>
+        <StackPanel x:Name="Inspector"/>
+      </StackPanel>
     </ScrollViewer>
-    <CheckBox x:Name="Startup" Grid.Row="3" Content="Запускать TaskbarKit при входе в Windows" Click="OnStartup"/>
+    <Canvas x:Name="DragOverlay" IsHitTestVisible="False">
+      <Border x:Name="InsertionLine" CornerRadius="4" BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" Background="{ThemeResource AccentFillColorTertiaryBrush}" Opacity="0.8" Visibility="Collapsed"/>
+    </Canvas>
+    </Grid>
+    <Border Grid.Row="3" Style="{StaticResource SettingsCard}"><Grid>
+    <Button HorizontalAlignment="Right" Content="Настроить доступ к датчикам" Click="OnSensorSetup"/>
+    <CheckBox HorizontalAlignment="Left" x:Name="Startup" Content="Запускать TaskbarKit при входе в Windows" Click="OnStartup"/>
+    </Grid></Border>
   </Grid>
 </Window>

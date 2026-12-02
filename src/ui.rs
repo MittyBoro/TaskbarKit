@@ -1,5 +1,5 @@
 use crate::{
-    devices::{Apartment, Device, Reader, Source},
+    devices::{Apartment, Device, Reader},
     hardware::{self, Sensors},
     network::{self, Speed},
     order::Order,
@@ -10,7 +10,7 @@ use crate::{
 };
 use crate::{
     editor,
-    widgets::{Settings, Tile, Widget},
+    widgets::{Field, Settings, Tile, Widget},
 };
 use std::{
     cell::RefCell,
@@ -41,10 +41,11 @@ const TRAY_EVENT: u32 = WM_APP + 1;
 const OPEN_MENU: u32 = WM_APP + 2;
 enum Update {
     Devices(Result<Vec<Device>, String>),
-    Buttons(Option<(i32, i32)>),
-    Weather(&'static str, Weather),
+    Buttons(Vec<(isize, (i32, i32))>),
+    Weather(usize, Weather),
     Speed(Speed),
     Sensors(Sensors),
+    Storage(hardware::Storage),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone {
@@ -85,8 +86,12 @@ struct State {
     editor_requests: Receiver<editor::DeviceRequest>,
     editor_sender: Sender<editor::DeviceRequest>,
     refresh: Sender<()>,
-    weather_refresh: Sender<()>,
-    weather: Weather,
+    weather_refresh: [Sender<()>; 2],
+    storage_refresh: Sender<()>,
+    storage: hardware::Storage,
+    elevated_storage: Option<Instant>,
+    readings: Vec<paint::Reading>,
+    weather: [Weather; 2],
     speed: Speed,
     sensors: Sensors,
     cpu: Option<i32>,
@@ -97,9 +102,9 @@ struct State {
     widgets: Settings,
     press: Option<Press>,
     status: String,
-    edge: Option<(i32, i32)>,
-    zones: [ZoneWindow; 2],
-    widths: Vec<i32>,
+    edges: Vec<(isize, (i32, i32))>,
+    zones: Vec<ZoneWindow>,
+    widths: std::collections::BTreeMap<u32, Vec<Vec<(Tile, i32)>>>,
     dpi: u32,
     light: bool,
     theme_changed: bool,
@@ -110,18 +115,29 @@ struct State {
     menu_pending: bool,
 }
 impl State {
-    fn zone(&self, hwnd: HWND) -> Option<Zone> {
-        [Zone::Left, Zone::Right]
-            .into_iter()
-            .find(|&z| self.zones[z as usize].surface == hwnd)
+    fn reading(&self, e: crate::widgets::Entry) -> paint::Reading {
+        paint::Reading::new(
+            e,
+            &self.weather[e.prefs.index(Field::Provider)],
+            &self.speed,
+            self.sensors,
+            self.cpu,
+            &self.storage,
+        )
     }
 
+    fn zone(&self, hwnd: HWND) -> Option<usize> {
+        self.zones.iter().position(|z| z.surface == hwnd)
+    }
     fn update_visible(&mut self) -> bool {
         self.order.apply(&mut self.connected);
         let devices: Vec<_> = self
             .connected
             .iter()
-            .filter(|d| self.order.is_visible(&d.id))
+            .filter(|d| {
+                self.widgets
+                    .shows_device(&d.id, self.order.is_visible(&d.id))
+            })
             .cloned()
             .collect();
         let _ = self.order.save();
@@ -142,7 +158,7 @@ impl State {
 }
 
 thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
-thread_local! { static TIPS: RefCell<[Option<Tooltips>;2]> = const { RefCell::new([None,None]) }; }
+thread_local! { static TIPS: RefCell<Vec<Option<Tooltips>>> = const { RefCell::new(Vec::new()) }; }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -166,7 +182,7 @@ fn worker(updates: Sender<Update>, requests: Receiver<()>) {
             next_scan = Instant::now() + Duration::from_secs(15);
         }
         if updates
-            .send(Update::Buttons(taskbar::button_bounds()))
+            .send(Update::Buttons(taskbar::button_edges()))
             .is_err()
         {
             break;
@@ -179,9 +195,13 @@ fn worker(updates: Sender<Update>, requests: Receiver<()>) {
     }
 }
 
-fn popup_window(instance: HINSTANCE, zone: Zone) -> std::io::Result<HWND> {
+fn popup_window(instance: HINSTANCE, zone: Zone, mirror: bool) -> std::io::Result<HWND> {
     unsafe {
-        let class = zone.class();
+        let class = if mirror {
+            w!("TaskbarKit.MirrorStrip")
+        } else {
+            zone.class()
+        };
         let wc = WNDCLASSW {
             hInstance: instance,
             lpszClassName: class,
@@ -190,7 +210,7 @@ fn popup_window(instance: HINSTANCE, zone: Zone) -> std::io::Result<HWND> {
             hIcon: LoadIconW(instance, 1usize as *const u16),
             ..Default::default()
         };
-        if RegisterClassW(&wc) == 0 {
+        if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
             return Err(std::io::Error::last_os_error());
         }
         let hwnd = CreateWindowExW(
@@ -233,12 +253,14 @@ pub fn run() -> std::io::Result<()> {
         crate::profile::migrate()?;
         crate::startup::migrate()?;
         let instance = GetModuleHandleW(null());
-        let hwnd = popup_window(instance, Zone::Right)?;
-        let left = popup_window(instance, Zone::Left)?;
+        let hwnd = popup_window(instance, Zone::Right, false)?;
+        let left = popup_window(instance, Zone::Left, false)?;
         let (send, updates) = mpsc::channel();
         let (editor_sender, editor_requests) = mpsc::channel();
         let (refresh, requests) = mpsc::channel();
-        let (weather_refresh, weather_requests) = mpsc::channel();
+        let (storage_refresh, storage_requests) = mpsc::channel();
+        let [(first, rx_first), (second, rx_second)] = std::array::from_fn(|_| mpsc::channel());
+        let weather_refresh = [first, second];
         STATE.with(|s| {
             *s.borrow_mut() = Some(State {
                 updates,
@@ -246,7 +268,11 @@ pub fn run() -> std::io::Result<()> {
                 editor_requests,
                 refresh,
                 weather_refresh,
-                weather: Weather::default(),
+                weather: Default::default(),
+                readings: Vec::new(),
+                storage: Default::default(),
+                elevated_storage: None,
+                storage_refresh,
                 speed: Speed::default(),
                 sensors: Sensors::default(),
                 cpu: None,
@@ -257,9 +283,9 @@ pub fn run() -> std::io::Result<()> {
                 widgets: Settings::load(),
                 press: None,
                 status: "Поиск устройств…".into(),
-                edge: None,
-                zones: [ZoneWindow::new(left), ZoneWindow::new(hwnd)],
-                widths: Vec::new(),
+                edges: Vec::new(),
+                zones: vec![ZoneWindow::new(left), ZoneWindow::new(hwnd)],
+                widths: Default::default(),
                 dpi: 0,
                 light: paint::light_theme(),
                 theme_changed: false,
@@ -271,8 +297,14 @@ pub fn run() -> std::io::Result<()> {
             })
         });
         TIPS.with(|tips| {
-            *tips.borrow_mut() = [Some(Tooltips::new(left)), Some(Tooltips::new(hwnd))]
+            *tips.borrow_mut() = vec![Some(Tooltips::new(left)), Some(Tooltips::new(hwnd))]
         });
+        thread::Builder::new()
+            .name("Sensor startup".into())
+            .spawn(|| {
+                let login = std::env::args_os().any(|a| a == "--login");
+                let _ = hardware::start_sensors(false, login);
+            })?;
         let sensor_updates = send.clone();
         thread::Builder::new()
             .name("Hardware sensors".into())
@@ -285,13 +317,40 @@ pub fn run() -> std::io::Result<()> {
             .spawn(move || {
                 network::run(|speed| speed_updates.send(Update::Speed(speed)).is_ok())
             })?;
-        let weather_updates = send.clone();
+        for (index, (provider, requests)) in ["yandex", "open-meteo"]
+            .into_iter()
+            .zip([rx_first, rx_second])
+            .enumerate()
+        {
+            let tx = send.clone();
+            thread::Builder::new()
+                .name(format!("Weather · {provider}"))
+                .spawn(move || {
+                    weather::run(provider, requests, |_, value| {
+                        tx.send(Update::Weather(index, value)).is_ok()
+                    })
+                })?;
+        }
+        let storage_updates = send.clone();
         thread::Builder::new()
-            .name("Weather".into())
+            .name("Storage and DIMM sensors".into())
             .spawn(move || {
-                weather::run(weather_requests, |source, value| {
-                    weather_updates.send(Update::Weather(source, value)).is_ok()
-                })
+                loop {
+                    if needs_storage(&Settings::load())
+                        && storage_updates
+                            .send(Update::Storage(hardware::Storage::sample()))
+                            .is_err()
+                    {
+                        break;
+                    }
+                    if matches!(
+                        storage_requests.recv_timeout(Duration::from_secs(30)),
+                        Err(mpsc::RecvTimeoutError::Disconnected)
+                    ) {
+                        break;
+                    }
+                    while storage_requests.try_recv().is_ok() {}
+                }
             })?;
         thread::Builder::new()
             .name("Wireless device reader".into())
@@ -336,22 +395,18 @@ fn notification(hwnd: HWND, add: bool) -> bool {
     }
 }
 
-fn display_window(zone: Zone, controller: HWND, layout: Option<&Layout>) -> HWND {
+fn display_window(index: usize, bar: HWND, controller: HWND, layout: Option<&Layout>) -> HWND {
     if !layout.is_some_and(|l| l.on_bar) {
         return controller;
     }
     unsafe {
-        let bar = taskbar::shell();
         if bar.is_null() {
             return controller;
         }
         let (child, retry) = STATE.with(|slot| {
             let slot = slot.borrow();
             let s = slot.as_ref().unwrap();
-            (
-                s.zones[zone as usize].child,
-                s.zones[zone as usize].retry_child,
-            )
+            (s.zones[index].child, s.zones[index].retry_child)
         });
         if !child.is_null() && GetParent(child) == bar {
             return child;
@@ -366,8 +421,14 @@ fn display_window(zone: Zone, controller: HWND, layout: Option<&Layout>) -> HWND
         let previous_dpi = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(bar));
         let child = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
-            zone.class(),
-            if zone == Zone::Left {
+            if index >= 2 {
+                w!("TaskbarKit.MirrorStrip")
+            } else if index == 0 {
+                Zone::Left.class()
+            } else {
+                Zone::Right.class()
+            },
+            if index % 2 == 0 {
                 w!("Погода TaskbarKit")
             } else {
                 w!("TaskbarKit")
@@ -388,7 +449,7 @@ fn display_window(zone: Zone, controller: HWND, layout: Option<&Layout>) -> HWND
         STATE.with(|slot| {
             let mut slot = slot.borrow_mut();
             let s = slot.as_mut().unwrap();
-            let s = &mut s.zones[zone as usize];
+            let s = &mut s.zones[index];
             s.child = child;
             if child.is_null() {
                 s.retry_child = Instant::now() + Duration::from_secs(10);
@@ -399,92 +460,126 @@ fn display_window(zone: Zone, controller: HWND, layout: Option<&Layout>) -> HWND
 }
 
 fn tick(hwnd: HWND) {
-    let (layouts, redraw, metrics_changed, tray_present, title, theme) =
-        STATE.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            let s = slot.as_mut().unwrap();
-            let mut redraw = std::mem::take(&mut s.repaint);
-            let mut title_changed = redraw;
-            let mut metrics_changed = false;
-            let mut widths_changed = false;
-            if s.cpu_seen
-                .is_some_and(|at| at.elapsed() > Duration::from_secs(18))
-            {
-                s.cpu_seen = None;
-                if s.cpu.take().is_some() {
-                    metrics_changed = true;
-                    title_changed = true;
-                }
+    let (layouts, redraw, metrics_changed, tray_present, title, theme) = STATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let s = slot.as_mut().unwrap();
+        let mut redraw = std::mem::take(&mut s.repaint);
+        let mut title_changed = redraw;
+        let mut metrics_changed = false;
+        let mut widths_changed = false;
+        if s.cpu_seen
+            .is_some_and(|at| at.elapsed() > Duration::from_secs(18))
+        {
+            s.cpu_seen = None;
+            if s.cpu.take().is_some() {
+                widths_changed = true;
+                metrics_changed = true;
+                title_changed = true;
             }
-            while let Ok(update) = s.updates.try_recv() {
-                match update {
-                    Update::Speed(speed) => {
-                        if speed != s.speed {
-                            let old = s.speed.rows(s.widgets.network);
-                            let new = speed.rows(s.widgets.network);
-                            redraw |= old.iter().zip(&new).any(|(a, b)| a.name != b.name);
-                            s.speed = speed;
-                            metrics_changed = true;
-                            title_changed = true;
-                        }
-                    }
-                    Update::Sensors(sensors) => {
-                        if sensors != s.sensors {
-                            s.sensors = sensors;
-                            widths_changed = true;
-                            metrics_changed = true;
-                            title_changed = true;
-                        }
-                    }
-                    Update::Buttons(edge) => s.edge = edge,
-                    Update::Weather(source, value) => {
-                        if source == s.widgets.preferences.weather().0 && value != s.weather {
-                            s.weather = value;
-                            redraw = true;
-                            title_changed = true;
-                        }
-                    }
-                    Update::Devices(data) => {
-                        let (devices, status) = match data {
-                            Ok(v) => (v, "Нет подключённых беспроводных устройств".into()),
-                            Err(e) => (Vec::new(), format!("Ошибка чтения устройств: {e}")),
-                        };
-                        let was_empty = s.connected.is_empty();
-                        s.connected = devices;
-                        if s.update_visible()
-                            || was_empty != s.connected.is_empty()
-                            || status != s.status
-                        {
-                            s.status = status;
-                            title_changed = true;
-                            redraw = true;
-                        }
+        }
+        while let Ok(update) = s.updates.try_recv() {
+            match update {
+                Update::Speed(speed) => {
+                    if speed != s.speed {
+                        redraw |= s.widgets.entries.iter().any(|e| {
+                            e.widget == Widget::Network
+                                && e.enabled
+                                && s.speed.line(e.source).name != speed.line(e.source).name
+                        });
+                        s.speed = speed;
+                        metrics_changed = true;
+                        title_changed = true;
                     }
                 }
-            }
-            while let Ok(request) = s.editor_requests.try_recv() {
-                let mut error = None;
-                if let Some((id, target)) = request.movement {
-                    if [id.as_str(), target.as_str()]
-                        .into_iter()
-                        .all(|key| s.connected.iter().any(|d| d.id == key))
+                Update::Sensors(sensors) => {
+                    if sensors != s.sensors {
+                        s.sensors = sensors;
+                        widths_changed = true;
+                        metrics_changed = true;
+                        title_changed = true;
+                    }
+                }
+                Update::Storage(storage) => {
+                    if !s
+                        .elevated_storage
+                        .is_some_and(|seen| seen.elapsed() < Duration::from_secs(75))
+                        && storage != s.storage
                     {
-                        s.order.move_to(&id, &target);
-                        error = s.order.save().err().map(|e| e.to_string());
-                        redraw |= s.update_visible();
-                        title_changed |= redraw;
-                    } else {
-                        error = Some("Список устройств изменился.".into());
+                        s.storage = storage;
+                        redraw = true;
+                        title_changed = true;
                     }
                 }
-                let devices = s
-                    .connected
-                    .iter()
-                    .map(|d| (d.id.clone(), d.name.clone()))
-                    .collect();
-                let _ = request.reply.send((devices, error));
+                Update::Buttons(edges) => s.edges = edges,
+                Update::Weather(source, value) => {
+                    if value != s.weather[source] {
+                        s.weather[source] = value;
+                        redraw = true;
+                        title_changed = true;
+                    }
+                }
+                Update::Devices(data) => {
+                    let (devices, status) = match data {
+                        Ok(v) => (v, "Нет подключённых беспроводных устройств".into()),
+                        Err(e) => (Vec::new(), format!("Ошибка чтения устройств: {e}")),
+                    };
+                    let was_empty = s.connected.is_empty();
+                    s.connected = devices;
+                    if s.update_visible()
+                        || was_empty != s.connected.is_empty()
+                        || status != s.status
+                    {
+                        s.status = status;
+                        title_changed = true;
+                        redraw = true;
+                    }
+                }
             }
-            let title = title_changed.then(|| {
+        }
+        while let Ok(request) = s.editor_requests.try_recv() {
+            let mut error = None;
+            let mut devices = s.order.device_options(&s.connected);
+            if let Some(edit) = request.edit {
+                let find = |id: &str| devices.iter().find(|d| d.id == id);
+                match edit {
+                    editor::DeviceEdit::Move(id, target)
+                        if find(&id).is_some() && find(&target).is_some() =>
+                    {
+                        s.order.move_to(&id, &target)
+                    }
+                    editor::DeviceEdit::SetVisible(id, visible) if let Some(d) = find(&id) => s
+                        .order
+                        .set_hidden(&id, (!visible).then_some(d.name.as_str())),
+                    _ => error = Some("Список устройств изменился.".into()),
+                }
+                if error.is_none() {
+                    error = s.order.save().err().map(|e| e.to_string());
+                    s.update_visible();
+                    redraw = true;
+                    title_changed |= redraw;
+                    devices = s.order.device_options(&s.connected);
+                }
+            }
+            let readings = request.entries.into_iter().map(|e| s.reading(e)).collect();
+            let preview = paint::Preview {
+                readings,
+                devices: s.connected.clone(),
+                hidden: devices
+                    .iter()
+                    .filter(|d| !d.visible)
+                    .map(|d| d.id.clone())
+                    .collect(),
+                light: s.light,
+                dpi: s.dpi.max(96),
+            };
+            let _ = request
+                .reply
+                .send((devices, s.storage.clone(), preview, error));
+        }
+        if title_changed || redraw || metrics_changed || widths_changed {
+            s.readings = s.widgets.entries.iter().map(|&e| s.reading(e)).collect();
+        }
+        let title = title_changed.then(|| {
             let devices = if s.devices.is_empty() {
                 s.empty_label().to_owned()
             } else {
@@ -494,46 +589,61 @@ fn tick(hwnd: HWND) {
                     .collect::<Vec<_>>()
                     .join(" · ")
             };
-            let [top, bottom] = s.speed.rows(s.widgets.network);
-            let [ram, vram] = s.sensors.memory_rows(s.widgets.preferences);
-            let columns: Vec<_> = s
+            let mut parts: Vec<_> = s
                 .widgets
-                .preferences
-                .columns()
-                .map(|metric| s.sensors.processor_column(metric, s.cpu))
+                .entries
+                .iter()
+                .zip(&s.readings)
+                .filter(|(e, _)| {
+                    e.enabled && !matches!(e.widget, Widget::Batteries | Widget::Spacer)
+                })
+                .map(|(_, r)| r.summary())
                 .collect();
-            let row = |index: usize| {
-                columns
-                    .iter()
-                    .map(|c| c[index].as_str())
-                    .collect::<Vec<_>>()
-                    .join("  ")
-            };
-            format!(
-                "{} · {} · {} {} · {} {} · CPU {} · GPU {} · ОЗУ {ram} · VRAM NVIDIA {vram} · {}",
-                s.weather.temperature,
-                s.weather.condition,
-                top.name, top.rate, bottom.name, bottom.rate,
-                row(0),
-                row(1),
-                devices
-            )
-        });
-            let dpi = taskbar::dpi();
-            if redraw || widths_changed || dpi != s.dpi {
-                s.widths = paint::widths(
-                    &s.devices,
-                    &s.weather,
-                    s.sensors,
-                    dpi,
-                    s.widgets.preferences,
-                );
-                s.dpi = dpi;
+            if s.widgets
+                .entries
+                .iter()
+                .any(|e| e.enabled && e.widget == Widget::Batteries)
+            {
+                parts.push(devices)
             }
-            let next = taskbar::positions(&s.widgets.tiles(&s.widths), dpi, s.edge);
-            let theme = std::mem::take(&mut s.theme_changed).then_some(s.light);
-            (next, redraw, metrics_changed, s.notify_icon, title, theme)
+            parts.join(" · ")
         });
+        let screens = taskbar::screens();
+        s.dpi = screens.first().map_or(96, |m| m.dpi);
+        if redraw || widths_changed {
+            s.widths.clear();
+        }
+        let mut next = Vec::new();
+        for (i, screen) in screens.into_iter().enumerate() {
+            let dpi = screen.dpi;
+            let widths = s.widths.entry(dpi).or_insert_with(|| {
+                let groups =
+                    paint::charge_tiles(&s.widgets, &s.devices, dpi, |id| s.order.is_visible(id));
+                let measured = paint::widths(&[], &s.readings, dpi, s.widgets.battery());
+                s.widgets.tiles(&measured, &groups)
+            });
+            let (monitor, _) = screen.identity();
+            let mut zones = [Vec::new(), Vec::new()];
+            let mut sections = [Vec::new(), Vec::new()];
+            for (p, tiles) in s.widgets.panels.iter().zip(widths.iter()) {
+                if !tiles.is_empty() && p.monitors.shows(&monitor, i == 0) {
+                    zones[p.right as usize].extend_from_slice(tiles);
+                    sections[p.right as usize].push((tiles.len(), p.align));
+                }
+            }
+            let buttons = s
+                .edges
+                .iter()
+                .find(|(b, _)| *b == screen.bar as isize)
+                .map(|(_, edge)| *edge);
+            let (left, right) =
+                taskbar::positions(screen, &sections, &zones, dpi, buttons, s.widgets.battery())
+                    .unwrap_or_default();
+            next.extend([(screen.bar, left), (screen.bar, right)]);
+        }
+        let theme = std::mem::take(&mut s.theme_changed).then_some(s.light);
+        (next, redraw, metrics_changed, s.notify_icon, title, theme)
+    });
     unsafe {
         if let Some(light) = theme {
             TIPS.with(|tips| {
@@ -545,26 +655,65 @@ fn tick(hwnd: HWND) {
         if let Some(title) = title {
             SetWindowTextW(hwnd, wide(&title).as_ptr());
         }
-        let (left, right) = match layouts {
-            Some(pair) => pair,
-            None => (None, None),
-        };
-        update_zone(Zone::Left, left, redraw, metrics_changed);
-        update_zone(Zone::Right, right, redraw, metrics_changed);
+        let count = layouts.len().max(2);
+        let previous_count = STATE.with(|slot| slot.borrow().as_ref().unwrap().zones.len());
+        for i in previous_count..count {
+            let Ok(popup) = popup_window(
+                GetModuleHandleW(null()),
+                if i % 2 == 0 { Zone::Left } else { Zone::Right },
+                true,
+            ) else {
+                break;
+            };
+            STATE.with(|slot| {
+                slot.borrow_mut()
+                    .as_mut()
+                    .unwrap()
+                    .zones
+                    .push(ZoneWindow::new(popup))
+            });
+            TIPS.with(|tips| tips.borrow_mut().push(Some(Tooltips::new(popup))));
+        }
+        let removed = STATE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let s = slot.as_mut().unwrap();
+            if s.press.is_some_and(|p| p.zone >= count) {
+                s.press = None;
+            }
+            s.zones.split_off(count.min(s.zones.len()))
+        });
+        TIPS.with(|tips| tips.borrow_mut().truncate(count));
+        for z in removed {
+            if !z.child.is_null() {
+                DestroyWindow(z.child);
+            }
+            DestroyWindow(z.popup);
+        }
+        let windows = STATE.with(|slot| slot.borrow().as_ref().unwrap().zones.len());
+        let mut layouts = layouts.into_iter();
+        for i in 0..windows {
+            let (bar, layout) = layouts.next().unwrap_or((null_mut(), None));
+            update_zone(i, bar, layout, redraw, metrics_changed);
+        }
         if !tray_present && notification(hwnd, true) {
             STATE.with(|s| s.borrow_mut().as_mut().unwrap().notify_icon = true);
         }
     }
 }
 
-fn update_zone(zone: Zone, mut next: Option<Layout>, redraw: bool, content_changed: bool) {
-    let index = zone as usize;
+fn update_zone(
+    index: usize,
+    bar: HWND,
+    mut next: Option<Layout>,
+    redraw: bool,
+    content_changed: bool,
+) {
     let hwnd = STATE.with(|s| s.borrow().as_ref().unwrap().zones[index].popup);
     unsafe {
-        let surface = display_window(zone, hwnd, next.as_ref());
+        let surface = display_window(index, bar, hwnd, next.as_ref());
         if surface == hwnd {
             if let Some(layout) = next.as_mut() {
-                taskbar::avoid_flyout(layout);
+                taskbar::avoid_flyout(layout, bar);
             }
         }
         let previous = STATE.with(|slot| {
@@ -588,20 +737,14 @@ fn update_zone(zone: Zone, mut next: Option<Layout>, redraw: bool, content_chang
         }
         let changed = previous != next || switched;
         if redraw || changed {
-            let (devices, weather_tip, network_tip) = STATE.with(|slot| {
-                let s = slot.borrow();
-                let s = s.as_ref().unwrap();
-                let [top, bottom] = s.speed.rows(s.widgets.network);
-                let network_tip = format!(
-                    "Исходящий / входящий трафик\nСверху — {}\nСнизу — {}",
-                    top.name, bottom.name
-                );
-                (s.devices.clone(), s.weather.tooltip.clone(), network_tip)
-            });
-            TIPS.with(|tips| {
-                if let Some(t) = tips.borrow_mut()[index].as_mut() {
-                    t.update(next.as_ref(), &devices, &weather_tip, &network_tip);
-                }
+            STATE.with(|slot| {
+                let state = slot.borrow();
+                let s = state.as_ref().unwrap();
+                TIPS.with(|tips| {
+                    if let Some(t) = tips.borrow_mut()[index].as_mut() {
+                        t.update(next.as_ref(), &s.devices, &s.readings);
+                    }
+                });
             });
         }
         if let Some(ref l) = next {
@@ -622,7 +765,7 @@ fn update_zone(zone: Zone, mut next: Option<Layout>, redraw: bool, content_chang
                     l.height,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
-            } else if taskbar::covers_strip(l, surface) {
+            } else if taskbar::covers_strip(l, surface, bar) {
                 SetWindowPos(
                     surface,
                     if surface == hwnd {
@@ -655,7 +798,10 @@ fn update_zone(zone: Zone, mut next: Option<Layout>, redraw: bool, content_chang
 }
 
 fn hit(layout: &Layout, x: i32, y: i32) -> Option<usize> {
-    layout.cells.iter().position(|c| c.contains(x, y))
+    layout
+        .cells
+        .iter()
+        .position(|c| c.tile != Tile::Spacer && c.contains(x, y))
 }
 
 fn render(hwnd: HWND) {
@@ -663,33 +809,18 @@ fn render(hwnd: HWND) {
         let slot = slot.borrow();
         let s = slot.as_ref()?;
         let zone = s.zone(hwnd)?;
-        let z = &s.zones[zone as usize];
+        let z = &s.zones[zone];
         Some((
             z.layout.clone()?,
             s.devices.clone(),
-            Some((
-                s.weather.clone(),
-                s.speed.rows(s.widgets.network),
-                s.cpu,
-                s.sensors,
-            )),
-            s.widgets.preferences,
+            s.readings.clone(),
+            s.widgets.battery(),
             s.light,
             z.hovered,
         ))
     });
-    if let Some((layout, devices, weather, prefs, light, hovered)) = frame {
-        if !paint::present(
-            hwnd,
-            &layout,
-            &devices,
-            weather
-                .as_ref()
-                .map(|(weather, speed, cpu, sensors)| (weather, speed, *cpu, *sensors)),
-            prefs,
-            light,
-            hovered,
-        ) {
+    if let Some((layout, devices, readings, prefs, light, hovered)) = frame {
+        if !paint::present(hwnd, &layout, &devices, &readings, prefs, light, hovered) {
             STATE.with(|slot| slot.borrow_mut().as_mut().unwrap().repaint = true);
         }
     }
@@ -700,7 +831,7 @@ fn item_at(hwnd: HWND, lparam: LPARAM) -> Option<usize> {
         let slot = slot.borrow();
         let s = slot.as_ref()?;
         hit(
-            s.zones[s.zone(hwnd)? as usize].layout.as_ref()?,
+            s.zones[s.zone(hwnd)?].layout.as_ref()?,
             lparam as i16 as i32,
             (lparam >> 16) as i16 as i32,
         )
@@ -712,7 +843,7 @@ fn hover(hwnd: HWND, item: Option<usize>) {
         let mut slot = slot.borrow_mut();
         let Some(s) = slot.as_mut() else { return false };
         let Some(z) = s.zone(hwnd) else { return false };
-        std::mem::replace(&mut s.zones[z as usize].hovered, item) != item
+        std::mem::replace(&mut s.zones[z].hovered, item) != item
     });
     if changed {
         render(hwnd);
@@ -721,7 +852,7 @@ fn hover(hwnd: HWND, item: Option<usize>) {
 
 #[derive(Copy, Clone)]
 struct Press {
-    zone: Zone,
+    zone: usize,
     from: usize,
     start: (i32, i32),
 }
@@ -735,7 +866,13 @@ fn cancel_moved_click(hwnd: HWND, lparam: LPARAM) {
         if s.zone(hwnd)? != p.zone {
             return None;
         }
-        let threshold = |metric| unsafe { GetSystemMetricsForDpi(metric, s.dpi).max(1) };
+        let threshold = |metric| unsafe {
+            GetSystemMetricsForDpi(
+                metric,
+                s.zones[p.zone].layout.as_ref().map_or(s.dpi, |l| l.dpi),
+            )
+            .max(1)
+        };
         let x = lparam as i16 as i32;
         let y = (lparam >> 16) as i16 as i32;
         Some(
@@ -759,7 +896,7 @@ fn clear_press(hwnd: HWND) -> Option<Press> {
     });
     if let Some(p) = press {
         TIPS.with(|tips| {
-            if let Some(t) = tips.borrow()[p.zone as usize].as_ref() {
+            if let Some(t) = tips.borrow()[p.zone].as_ref() {
                 t.enable(true);
             }
         });
@@ -825,93 +962,25 @@ fn request_menu(position: POINT) {
 }
 
 fn menu(position: POINT) {
-    const FIRST_DEVICE: usize = 10;
-    struct MenuDevice {
-        id: String,
-        name: String,
-        detail: String,
-        checked: bool,
-    }
-
-    let (items, empty_label) = STATE.with(|slot| {
-        let slot = slot.borrow();
-        let s = slot.as_ref().unwrap();
-        let mut items: Vec<_> = s
-            .connected
-            .iter()
-            .map(|d| MenuDevice {
-                id: d.id.clone(),
-                name: d.name.clone(),
-                detail: d
-                    .level
-                    .map(|n| format!("{n}%"))
-                    .unwrap_or_else(|| "заряд неизвестен".into()),
-                checked: s.order.is_visible(&d.id),
-            })
-            .collect();
-        for (id, name) in s.order.hidden() {
-            if !s.connected.iter().any(|d| d.id == id) {
-                items.push(MenuDevice {
-                    id: id.into(),
-                    name: name.into(),
-                    detail: "не подключено".into(),
-                    checked: false,
-                });
-            }
-        }
-        (items, s.empty_label().to_owned())
-    });
+    use crate::popup::{Command, choose};
     unsafe {
-        use crate::popup::{Row, choose};
-        let mut rows = Vec::new();
-        if items.is_empty() {
-            let mut row = Row::new(0, empty_label, "");
-            row.disabled = true;
-            rows.push(row);
-        }
-        for (i, item) in items.iter().enumerate() {
-            let mut row = Row::new(FIRST_DEVICE + i, &item.name, "");
-            row.checked = item.checked;
-            row.detail = item.detail.clone();
-            rows.push(row);
-        }
-        rows.extend([
-            Row::separator(),
-            Row::new(3, "Редактор виджетов…", "\u{e713}"),
-            Row::new(1, "Обновить", "\u{e72c}"),
-            Row::new(2, "Выход", "\u{e7e8}"),
-        ]);
-        let command = choose(position, &rows, 255, taskbar::dpi());
-        if let Some(item) = (command as usize)
-            .checked_sub(FIRST_DEVICE)
-            .and_then(|i| items.get(i))
-        {
-            STATE.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                let s = slot.as_mut().unwrap();
-                s.order
-                    .set_hidden(&item.id, item.checked.then_some(item.name.as_str()));
-                s.update_visible();
-                s.repaint = true;
-            });
-            if let Some(owner) = controller() {
-                tick(owner);
-            }
-        }
-        match command {
-            3 => open_editor(),
-            1 => STATE.with(|s| {
+        match choose(position) {
+            Some(Command::Editor) => open_editor(),
+            Some(Command::Refresh) => STATE.with(|s| {
                 let state = s.borrow();
                 let state = state.as_ref().unwrap();
                 let _ = state.refresh.send(());
-                let _ = state.weather_refresh.send(());
+                for tx in &state.weather_refresh {
+                    let _ = tx.send(());
+                }
+                let _ = state.storage_refresh.send(());
             }),
-            2 => {
+            Some(Command::Exit) => {
                 if let Some(controller) = controller() {
                     PostMessageW(controller, WM_CLOSE, 0, 0);
                 }
             }
-            _ => (),
+            None => (),
         }
     }
 }
@@ -926,6 +995,27 @@ unsafe extern "system" fn wnd_proc(
         match msg {
             editor::RELOAD_SETTINGS => {
                 apply_widgets(Settings::load());
+            }
+            WM_COPYDATA if controller() == Some(hwnd) && lparam != 0 => {
+                let packet =
+                    &*(lparam as *const windows_sys::Win32::System::DataExchange::COPYDATASTRUCT);
+                if packet.dwData == hardware::STORAGE_PACKET
+                    && !packet.lpData.is_null()
+                    && (1..=1024 * 1024).contains(&packet.cbData)
+                    && let Some(storage) = hardware::Storage::parse(std::slice::from_raw_parts(
+                        packet.lpData.cast(),
+                        packet.cbData as usize,
+                    ))
+                {
+                    STATE.with(|slot| {
+                        if let Some(s) = slot.borrow_mut().as_mut() {
+                            s.repaint |= s.storage != storage;
+                            s.storage = storage;
+                            s.elevated_storage = Some(Instant::now());
+                        }
+                    });
+                    return 1;
+                }
             }
             hardware::CPU_SAMPLE => {
                 STATE.with(|slot| {
@@ -944,7 +1034,7 @@ unsafe extern "system" fn wnd_proc(
                 let pressed_surface = STATE.with(|slot| {
                     let slot = slot.borrow();
                     let s = slot.as_ref()?;
-                    s.press.map(|p| s.zones[p.zone as usize].surface)
+                    s.press.map(|p| s.zones[p.zone].surface)
                 });
                 if let Some(surface) = pressed_surface
                     && windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(1) >= 0
@@ -993,7 +1083,7 @@ unsafe extern "system" fn wnd_proc(
                         })
                     });
                     TIPS.with(|tips| {
-                        if let Some(t) = tips.borrow()[zone as usize].as_ref() {
+                        if let Some(t) = tips.borrow()[zone].as_ref() {
                             t.enable(false);
                         }
                     });
@@ -1006,7 +1096,7 @@ unsafe extern "system" fn wnd_proc(
                 let tile = STATE.with(|slot| {
                     let s = slot.borrow();
                     Some(
-                        s.as_ref()?.zones[p.zone as usize]
+                        s.as_ref()?.zones[p.zone]
                             .layout
                             .as_ref()?
                             .cells
@@ -1014,24 +1104,44 @@ unsafe extern "system" fn wnd_proc(
                             .tile,
                     )
                 });
-                if let Some(Tile::Widget(kind)) = tile {
-                    use crate::widgets::Field;
-                    let prefs = STATE.with(|s| s.borrow().as_ref().unwrap().widgets.preferences);
-                    let action = match kind {
-                        Widget::Network => prefs.key(Field::NetworkClick),
-                        Widget::Processors => prefs.key(Field::ProcessorClick),
-                        Widget::Memory => prefs.key(Field::MemoryClick),
-                        _ => "none",
-                    };
-                    if action == "taskmgr" {
-                        crate::taskmgr::open(hwnd, kind);
-                    }
-                    let url = match kind {
-                        Widget::Weather if prefs.key(Field::WeatherClick) == "yandex" => STATE
-                            .with(|slot| Some(slot.borrow().as_ref()?.weather.yandex_url.clone())),
-                        Widget::Network if action == "speedtest" => {
-                            Some("https://www.speedtest.net/".into())
+                let entry = tile.and_then(|tile| {
+                    STATE.with(|slot| {
+                        let state = slot.borrow();
+                        let entries = &state.as_ref()?.widgets.entries;
+                        if let Some(group) = tile.group() {
+                            entries.iter().find(|e| e.id == group).copied()
+                        } else {
+                            entries.get(tile.entry()?).copied()
                         }
+                    })
+                });
+                if let Some(e) = entry {
+                    let action = match e.widget {
+                        Widget::Network => e.prefs.key(Field::NetworkClick),
+                        Widget::Weather => e.prefs.key(Field::WeatherClick),
+                        Widget::Hardware => match e.prefs.key(Field::Component) {
+                            "cpu" | "gpu" => e.prefs.key(Field::ProcessorClick),
+                            "ram" | "vram" => e.prefs.key(Field::MemoryClick),
+                            _ => "none",
+                        },
+                        Widget::Batteries => e.prefs.key(Field::BatteryClick),
+                        Widget::Spacer => "none",
+                    };
+                    if action == "bluetooth" {
+                        open_bluetooth(hwnd);
+                    }
+                    if action == "taskmgr" {
+                        crate::taskmgr::open(hwnd, e);
+                    }
+                    let url = match action {
+                        "yandex" => STATE.with(|slot| {
+                            Some(
+                                slot.borrow().as_ref()?.weather[e.prefs.index(Field::Provider)]
+                                    .yandex_url
+                                    .clone(),
+                            )
+                        }),
+                        "speedtest" => Some("https://www.speedtest.net/".into()),
                         _ => None,
                     };
                     if let Some(url) = url {
@@ -1044,14 +1154,6 @@ unsafe extern "system" fn wnd_proc(
                             SW_SHOWNORMAL,
                         );
                     }
-                }
-                let source = tile.and_then(Tile::device).and_then(|i| {
-                    STATE.with(|slot| Some(slot.borrow().as_ref()?.devices.get(i)?.source))
-                });
-                match source {
-                    Some(Source::Bluetooth) => open_bluetooth(hwnd),
-                    Some(Source::Receiver(app)) => app.open(),
-                    None => (),
                 }
             }
             WM_CANCELMODE | WM_CAPTURECHANGED => {
@@ -1114,7 +1216,10 @@ unsafe extern "system" fn wnd_proc(
                     let windows = STATE.with(|slot| {
                         let s = slot.borrow();
                         let z = &s.as_ref().unwrap().zones;
-                        [z[0].child, z[1].child, z[0].popup]
+                        z.iter()
+                            .flat_map(|w| [w.child, w.popup])
+                            .filter(|&w| w != hwnd && !w.is_null())
+                            .collect::<Vec<_>>()
                     });
                     for w in windows {
                         if !w.is_null() {
@@ -1164,16 +1269,28 @@ fn apply_widgets(value: Settings) {
     STATE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let s = slot.as_mut().unwrap();
-        if s.widgets.preferences.weather().0 != value.preferences.weather().0 {
-            s.weather = Weather::default();
+        for (index, provider) in ["yandex", "open-meteo"].into_iter().enumerate() {
+            if s.widgets.weather_interval(provider) != value.weather_interval(provider) {
+                let _ = s.weather_refresh[index].send(());
+            }
         }
-        if s.widgets.preferences.weather() != value.preferences.weather() {
-            let _ = s.weather_refresh.send(());
+        if needs_storage(&value) && !needs_storage(&s.widgets) {
+            let _ = s.storage_refresh.send(());
         }
         s.widgets = value;
+        s.update_visible();
         s.repaint = true;
     });
     if let Some(hwnd) = controller() {
         tick(hwnd);
     }
+}
+
+fn needs_storage(settings: &Settings) -> bool {
+    settings.entries.iter().any(|e| {
+        e.widget == Widget::Hardware
+            && (matches!(e.prefs.key(Field::Component), "ssd" | "hdd")
+                || e.prefs.key(Field::Component) == "ram"
+                    && e.prefs.key(Field::Reading) == "temperature")
+    })
 }

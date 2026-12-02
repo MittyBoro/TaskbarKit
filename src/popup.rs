@@ -3,228 +3,212 @@ use std::ptr::{null, null_mut};
 use windows_sys::{
     Win32::{
         Foundation::*,
-        Graphics::Gdi::*,
+        Graphics::{Dwm::*, Gdi::*},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_SELECTED},
+            Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED},
+            HiDpi::GetDpiForWindow,
             WindowsAndMessaging::*,
         },
     },
-    core::w,
+    core::{PCWSTR, w},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Editor = 1,
+    Refresh,
+    Exit,
+}
+
+impl Command {
+    const ALL: [Self; 3] = [Self::Editor, Self::Refresh, Self::Exit];
+
+    fn label(self) -> PCWSTR {
+        match self {
+            Self::Editor => w!("Редактор виджетов…"),
+            Self::Refresh => w!("Обновить"),
+            Self::Exit => w!("Выход"),
+        }
+    }
+
+    fn glyph(self) -> PCWSTR {
+        match self {
+            Self::Editor => w!("\u{e713}"),
+            Self::Refresh => w!("\u{e72c}"),
+            Self::Exit => w!("\u{e7e8}"),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Colors {
-    card: u32,
-    edge: u32,
-    fg: u32,
-    sub: u32,
+    background: u32,
+    highlight: u32,
+    text: u32,
+    border: u32,
 }
-fn colors() -> Colors {
-    if paint::light_theme() {
-        Colors {
-            card: 0xffffff,
-            edge: 0xe1e1e1,
-            fg: 0x191919,
-            sub: 0x595959,
+
+impl Colors {
+    fn new(light: bool) -> Self {
+        if light {
+            Self {
+                background: 0xf9f9f9,
+                highlight: 0xeeeeee,
+                text: 0x191919,
+                border: 0xd5d5d5,
+            }
+        } else {
+            Self {
+                background: 0x2c2c2c,
+                highlight: 0x383838,
+                text: 0xffffff,
+                border: 0x454545,
+            }
         }
-    } else {
-        Colors {
-            card: 0x2d2d2d,
-            edge: 0x393939,
-            fg: 0xf5f5f5,
-            sub: 0xbbbbbb,
-        }
-    }
-}
-// These helpers paint into a saved DC and use its stock brush and pen.
-fn shape(dc: HDC, r: RECT, color: u32, border: u32, radius: i32) {
-    unsafe {
-        SelectObject(dc, GetStockObject(DC_BRUSH));
-        SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, color);
-        SetDCPenColor(dc, border);
-        RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
-    }
-}
-fn text(dc: HDC, r: RECT, s: &str, face: *const u16, size: i32, weight: u32, fg: u32) {
-    let f = paint::font(face, size, weight);
-    unsafe {
-        let old = SelectObject(dc, f);
-        SetTextColor(dc, fg);
-        SetBkMode(dc, TRANSPARENT as i32);
-        let buf: Vec<_> = s.encode_utf16().chain(Some(0)).collect();
-        let mut r = r;
-        DrawTextW(
-            dc,
-            buf.as_ptr(),
-            (buf.len() - 1) as i32,
-            &mut r,
-            DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
-        SelectObject(dc, old);
-        DeleteObject(f);
     }
 }
 
-pub struct Row {
-    pub id: usize,
-    pub label: String,
-    pub detail: String,
-    pub glyph: &'static str,
-    pub checked: bool,
-    pub disabled: bool,
-}
-impl Row {
-    pub fn new(id: usize, label: impl Into<String>, glyph: &'static str) -> Self {
-        Self {
-            id,
-            label: label.into(),
-            glyph,
-            detail: String::new(),
-            checked: false,
-            disabled: false,
-        }
-    }
-    pub fn separator() -> Self {
-        Self {
-            disabled: true,
-            ..Self::new(0, "", "")
-        }
-    }
-    fn separator_row(&self) -> bool {
-        self.label.is_empty() && self.id == 0
-    }
-}
-struct Item<'a> {
-    row: &'a Row,
+struct Item {
+    command: Command,
     dpi: u32,
-    width: i32,
+    colors: Colors,
 }
+
+fn text(dc: HDC, mut rect: RECT, label: PCWSTR, face: PCWSTR, size: i32) {
+    unsafe {
+        let font = paint::font(face, size, FW_NORMAL);
+        let old = SelectObject(dc, font);
+        DrawTextW(
+            dc,
+            label,
+            -1,
+            &mut rect,
+            DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        SelectObject(dc, old);
+        DeleteObject(font);
+    }
+}
+
+impl Item {
+    fn padding(&self) -> (i32, i32) {
+        (
+            dip(
+                if self.command == Command::Editor {
+                    4
+                } else {
+                    0
+                },
+                self.dpi,
+            ),
+            dip(if self.command == Command::Exit { 4 } else { 0 }, self.dpi),
+        )
+    }
+
+    fn draw(&self, dc: HDC, bounds: RECT, selected: bool) {
+        let unit = |n| dip(n, self.dpi);
+        let (top, bottom) = self.padding();
+        let row = RECT {
+            left: bounds.left + unit(3),
+            right: bounds.right - unit(3),
+            top: bounds.top + top + unit(1),
+            bottom: bounds.bottom - bottom - unit(1),
+        };
+        unsafe {
+            let saved = SaveDC(dc);
+            let brush = GetStockObject(DC_BRUSH);
+            SetDCBrushColor(dc, self.colors.background);
+            FillRect(dc, &bounds, brush);
+            if selected {
+                SelectObject(dc, brush);
+                SelectObject(dc, GetStockObject(NULL_PEN));
+                SetDCBrushColor(dc, self.colors.highlight);
+                RoundRect(
+                    dc,
+                    row.left,
+                    row.top,
+                    row.right,
+                    row.bottom,
+                    unit(8),
+                    unit(8),
+                );
+            }
+            SetTextColor(dc, self.colors.text);
+            SetBkMode(dc, TRANSPARENT as i32);
+            text(
+                dc,
+                RECT {
+                    left: row.left + unit(10),
+                    ..row
+                },
+                self.command.glyph(),
+                w!("Segoe Fluent Icons"),
+                unit(16),
+            );
+            text(
+                dc,
+                RECT {
+                    left: row.left + unit(38),
+                    ..row
+                },
+                self.command.label(),
+                w!("Segoe UI Variable Text"),
+                unit(14),
+            );
+            RestoreDC(dc, saved);
+        }
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_MEASUREITEM => {
                 let d = &mut *(lp as *mut MEASUREITEMSTRUCT);
-                if d.itemData == 0 {
+                let Some(item) = (d.itemData as *const Item).as_ref() else {
                     return 0;
-                }
-                let i = &*(d.itemData as *const Item);
-                d.itemWidth = dip(i.width, i.dpi) as u32;
-                d.itemHeight = dip(if i.row.separator_row() { 9 } else { 33 }, i.dpi) as u32;
+                };
+                let (top, bottom) = item.padding();
+                d.itemWidth = dip(188, item.dpi) as u32;
+                d.itemHeight = (dip(32, item.dpi) + top + bottom) as u32;
                 1
             }
             WM_DRAWITEM => {
                 let d = &*(lp as *const DRAWITEMSTRUCT);
-                if d.itemData == 0 {
+                let Some(item) = (d.itemData as *const Item).as_ref() else {
                     return 0;
-                }
-                let i = &*(d.itemData as *const Item);
-                let row = i.row;
-                let c = colors();
-                let r = d.rcItem;
-                let unit = |n| dip(n, i.dpi);
-                let dc = d.hDC;
-                let saved = SaveDC(dc);
-                shape(dc, r, c.card, c.card, 0);
-                if row.separator_row() {
-                    let top = (r.top + r.bottom) / 2;
-                    shape(
-                        dc,
-                        RECT {
-                            left: r.left + unit(8),
-                            right: r.right - unit(8),
-                            top,
-                            bottom: top + 1,
-                        },
-                        c.edge,
-                        c.edge,
-                        0,
-                    );
-                } else {
-                    if d.itemState & ODS_SELECTED != 0 && !row.disabled {
-                        let bg = if crate::paint::light_theme() {
-                            0xefefef
-                        } else {
-                            0x404040
-                        };
-                        shape(
-                            dc,
-                            RECT {
-                                left: r.left + unit(3),
-                                right: r.right - unit(3),
-                                top: r.top + unit(1),
-                                bottom: r.bottom - unit(1),
-                            },
-                            bg,
-                            bg,
-                            unit(7),
-                        );
-                    }
-                    let fg = if row.disabled || d.itemState & ODS_DISABLED != 0 {
-                        c.sub
-                    } else {
-                        c.fg
-                    };
-                    let glyph = if row.checked { "\u{e73e}" } else { row.glyph };
-                    text(
-                        dc,
-                        RECT {
-                            left: r.left + unit(13),
-                            right: r.left + unit(35),
-                            ..r
-                        },
-                        glyph,
-                        w!("Segoe Fluent Icons"),
-                        unit(14),
-                        FW_NORMAL,
-                        fg,
-                    );
-                    let detail = if row.detail.is_empty() {
-                        0
-                    } else if row.detail.ends_with('%') {
-                        53
-                    } else {
-                        115
-                    };
-                    text(
-                        dc,
-                        RECT {
-                            left: r.left + unit(38),
-                            right: r.right - unit(detail + 10),
-                            ..r
-                        },
-                        &row.label,
-                        w!("Segoe UI"),
-                        unit(13),
-                        FW_NORMAL,
-                        fg,
-                    );
-                    if detail > 0 {
-                        text(
-                            dc,
-                            RECT {
-                                left: r.right - unit(detail + 4),
-                                right: r.right - unit(5),
-                                ..r
-                            },
-                            &row.detail,
-                            w!("Segoe UI"),
-                            unit(12),
-                            FW_NORMAL,
-                            c.sub,
-                        );
-                    }
-                }
-                RestoreDC(dc, saved);
+                };
+                item.draw(d.hDC, d.rcItem, d.itemState & ODS_SELECTED != 0);
                 1
+            }
+            WM_ENTERIDLE if wp == MSGF_MENU as usize && lp != 0 => {
+                // lParam is the visible native menu window. The owner itself is transparent.
+                if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != lp {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
+                    let border = Colors::new(paint::light_theme()).border;
+                    DwmSetWindowAttribute(
+                        lp as HWND,
+                        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                        (&DWMWCP_ROUND as *const i32).cast(),
+                        size_of::<i32>() as u32,
+                    );
+                    DwmSetWindowAttribute(
+                        lp as HWND,
+                        DWMWA_BORDER_COLOR as u32,
+                        (&border as *const u32).cast(),
+                        size_of::<u32>() as u32,
+                    );
+                }
+                0
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
 }
-// Native menu tracking retains keyboard navigation, scrolling, outside-click dismissal and monitor placement.
-pub fn choose(position: POINT, rows: &[Row], width: i32, dpi: u32) -> usize {
+
+// Native tracking provides keyboard navigation, outside-click dismissal and monitor placement.
+pub fn choose(position: POINT) -> Option<Command> {
     unsafe {
         let instance = GetModuleHandleW(null());
         let class = w!("TaskbarKit.PopupOwner");
@@ -249,14 +233,16 @@ pub fn choose(position: POINT, rows: &[Row], width: i32, dpi: u32) -> usize {
             null(),
         );
         if owner.is_null() {
-            return 0;
+            return None;
         }
         let menu = CreatePopupMenu();
         if menu.is_null() {
             DestroyWindow(owner);
-            return 0;
+            return None;
         }
-        let brush = CreateSolidBrush(colors().card);
+        let dpi = GetDpiForWindow(owner).max(96);
+        let colors = Colors::new(paint::light_theme());
+        let brush = CreateSolidBrush(colors.background);
         SetMenuInfo(
             menu,
             &MENUINFO {
@@ -267,19 +253,19 @@ pub fn choose(position: POINT, rows: &[Row], width: i32, dpi: u32) -> usize {
                 ..Default::default()
             },
         );
-        let items: Vec<_> = rows.iter().map(|row| Item { row, dpi, width }).collect();
+        let items = Command::ALL.map(|command| Item {
+            command,
+            dpi,
+            colors,
+        });
         for item in &items {
-            let row = item.row;
-            let mut label: Vec<u16> = row.label.encode_utf16().chain(Some(0)).collect();
             let mi = MENUITEMINFOW {
                 cbSize: size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_ID | MIIM_DATA | MIIM_FTYPE | MIIM_STATE | MIIM_STRING,
-                wID: row.id as u32,
+                fMask: MIIM_ID | MIIM_DATA | MIIM_FTYPE | MIIM_STRING,
+                wID: item.command as u32,
                 fType: MFT_OWNERDRAW,
-                fState: (if row.disabled { MFS_DISABLED } else { 0 })
-                    | (if row.checked { MFS_CHECKED } else { 0 }),
                 dwItemData: item as *const _ as usize,
-                dwTypeData: label.as_mut_ptr(),
+                dwTypeData: item.command.label().cast_mut(),
                 ..Default::default()
             };
             InsertMenuItemW(menu, u32::MAX, 1, &mi);
@@ -287,7 +273,7 @@ pub fn choose(position: POINT, rows: &[Row], width: i32, dpi: u32) -> usize {
         SetLayeredWindowAttributes(owner, 0, 0, LWA_ALPHA);
         ShowWindow(owner, SW_SHOWNOACTIVATE);
         SetForegroundWindow(owner);
-        let command = TrackPopupMenu(
+        let id = TrackPopupMenu(
             menu,
             TPM_RETURNCMD | TPM_RIGHTBUTTON,
             position.x,
@@ -299,6 +285,8 @@ pub fn choose(position: POINT, rows: &[Row], width: i32, dpi: u32) -> usize {
         DestroyMenu(menu);
         DestroyWindow(owner);
         DeleteObject(brush);
-        command as usize
+        Command::ALL
+            .into_iter()
+            .find(|&command| command as i32 == id)
     }
 }

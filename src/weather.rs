@@ -263,17 +263,21 @@ fn forecast(city: &str, place: &Place, provider: &str) -> Option<Weather> {
     })
 }
 
-pub fn run(refresh: Receiver<()>, mut publish: impl FnMut(&'static str, Weather) -> bool) {
+pub fn run(
+    provider: &'static str,
+    refresh: Receiver<()>,
+    mut publish: impl FnMut(&'static str, Weather) -> bool,
+) {
     let mut city = String::new();
     let mut place = None;
     let mut previous: Option<(Instant, Weather)> = None;
-    let mut last_provider = "";
     loop {
-        let (provider, minutes) = Settings::load().preferences.weather();
-        if last_provider != provider {
-            previous = None;
-            last_provider = provider;
-        }
+        let Some(minutes) = Settings::load().weather_interval(provider) else {
+            if refresh.recv().is_err() {
+                break;
+            }
+            continue;
+        };
         let requested = city_name();
         if requested != city {
             city = requested;

@@ -1,4 +1,8 @@
-use crate::{devices::Apartment, network, widgets::Widget};
+use crate::{
+    devices::Apartment,
+    network,
+    widgets::{Entry, Field, Widget},
+};
 use std::{
     ffi::OsStr,
     os::windows::ffi::OsStrExt,
@@ -196,10 +200,12 @@ pub fn helper(pid: u32, name: &str) {
         thread::sleep(Duration::from_millis(200));
     }
 }
-pub fn open(hwnd: HWND, kind: Widget) {
-    let graph = match kind {
-        Widget::Processors => Graph::Cpu,
-        Widget::Memory => Graph::Memory,
+pub fn open(hwnd: HWND, entry: Entry) {
+    let graph = match entry.widget {
+        Widget::Hardware if matches!(entry.prefs.key(Field::Component), "cpu" | "gpu") => {
+            Graph::Cpu
+        }
+        Widget::Hardware => Graph::Memory,
         Widget::Network => Graph::Network,
         _ => return,
     };

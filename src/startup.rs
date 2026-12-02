@@ -20,7 +20,8 @@ fn command() -> io::Result<Vec<u16>> {
     let path = std::env::current_exe()?;
     Ok(std::iter::once(34)
         .chain(path.as_os_str().encode_wide())
-        .chain([34, 0])
+        .chain("\" --login".encode_utf16())
+        .chain(Some(0))
         .collect())
 }
 
@@ -78,6 +79,15 @@ fn remove(root: HKEY, key: *const u16, name: *const u16) -> io::Result<()> {
 // A disabled legacy entry stays disabled. Prefer an existing TaskbarKit registration.
 pub fn migrate() -> io::Result<()> {
     let root = HKEY_CURRENT_USER;
+    // Upgrade the old quoted command while preserving the Task Manager enabled flag.
+    let old: Vec<_> = std::iter::once(34)
+        .chain(std::env::current_exe()?.as_os_str().encode_wide())
+        .chain([34, 0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    if value(root, RUN, NAME, RRF_RT_REG_SZ)? == old {
+        write_command(root)?;
+    }
     let mut previous = Vec::new();
     for (legacy, filename) in [
         (w!("ToolarKit"), "ToolarKit.exe"),
@@ -124,6 +134,17 @@ fn set_in(root: HKEY, on: bool) -> io::Result<()> {
     if !on {
         return remove(root, RUN, NAME);
     }
+    write_command(root)?;
+    if matches!(
+        value(root, APPROVED, NAME, RRF_RT_REG_BINARY)?.first(),
+        Some(3 | 7)
+    ) {
+        remove(root, APPROVED, NAME)?
+    }
+    Ok(())
+}
+
+fn write_command(root: HKEY) -> io::Result<()> {
     let cmd = command()?;
     if cmd.len() > 261 {
         return Err(io::Error::other(
@@ -158,12 +179,6 @@ fn set_in(root: HKEY, on: bool) -> io::Result<()> {
         if status != ERROR_SUCCESS {
             return Err(io::Error::from_raw_os_error(status as i32));
         }
-    }
-    if matches!(
-        value(root, APPROVED, NAME, RRF_RT_REG_BINARY)?.first(),
-        Some(3 | 7)
-    ) {
-        remove(root, APPROVED, NAME)?
     }
     Ok(())
 }

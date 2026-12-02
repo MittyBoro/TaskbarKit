@@ -7,6 +7,12 @@ pub struct Order {
     dirty: bool,
 }
 
+pub struct DeviceOption {
+    pub id: String,
+    pub name: String,
+    pub visible: bool,
+}
+
 struct Entry {
     id: String,
     hidden_name: Option<String>,
@@ -72,14 +78,37 @@ impl Order {
             .join("\n")
     }
 
-    pub fn hidden(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn device_options(&self, connected: &[Device]) -> Vec<DeviceOption> {
         self.entries
             .iter()
-            .filter_map(|e| Some((e.id.as_str(), e.hidden_name.as_deref()?)))
+            .filter_map(|entry| {
+                let name = connected
+                    .iter()
+                    .find(|d| d.id == entry.id)
+                    .map(|d| &d.name)
+                    .or(entry.hidden_name.as_ref())?;
+                Some(DeviceOption {
+                    id: entry.id.clone(),
+                    name: name.clone(),
+                    visible: entry.hidden_name.is_none(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn visible_ids(&self) -> std::collections::BTreeSet<String> {
+        self.entries
+            .iter()
+            .filter(|e| e.hidden_name.is_none())
+            .map(|e| e.id.clone())
+            .collect()
     }
 
     pub fn is_visible(&self, id: &str) -> bool {
-        !self.hidden().any(|(hidden, _)| id == hidden)
+        !self
+            .entries
+            .iter()
+            .any(|e| e.id == id && e.hidden_name.is_some())
     }
 
     pub fn set_hidden(&mut self, id: &str, name: Option<&str>) {
@@ -155,10 +184,11 @@ mod tests {
         order.set_hidden("b", Some("Мышь & клавиатура"));
         assert_eq!(scan(&mut order, &["c", "a", "b"]), ["a", "c"]);
         let mut reloaded = Order::decode(&order.encode());
-        assert_eq!(
-            reloaded.hidden().collect::<Vec<_>>(),
-            [("b", "Мышь & клавиатура")]
-        );
+        let options = reloaded.device_options(&[]);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].id, "b");
+        assert_eq!(options[0].name, "Мышь & клавиатура");
+        assert!(!options[0].visible);
         assert_eq!(scan(&mut reloaded, &["b"]), Vec::<String>::new());
         reloaded.set_hidden("b", None);
         assert_eq!(scan(&mut reloaded, &["c", "b", "a"]), ["b", "a", "c"]);

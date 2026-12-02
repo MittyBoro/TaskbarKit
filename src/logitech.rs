@@ -1,52 +1,27 @@
 use crate::devices::{Device, Source};
 use hidapi::{BusType, HidApi, HidDevice};
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const REPORT: u8 = 0x11;
 const TIMEOUT: Duration = Duration::from_millis(1500);
 type Packet = [u8; 20];
 
-#[derive(Copy, Clone, PartialEq)]
-pub enum Software {
-    Options,
-    GHub,
-}
-
-impl Software {
-    pub fn open(self) {
-        let options = [
-            r"LogiOptionsPlus\logioptionsplus.exe",
-            r"Logitech\LogiOptions\LogiOptions.exe",
-        ];
-        let ghub = [r"LGHUB\lghub.exe"];
-        let paths: &[&str] = match self {
-            Self::Options => &options,
-            Self::GHub => &ghub,
-        };
-        for path in paths {
-            for root in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
-                if let Some(base) = std::env::var_os(root) {
-                    let exe = PathBuf::from(base).join(path);
-                    if exe.is_file() && Command::new(exe).spawn().is_ok() {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn software(product_id: u16) -> Option<Software> {
-    match product_id {
-        0xc548 | 0xc52b | 0xc532 => Some(Software::Options),
-        0xc539 | 0xc53a | 0xc53d | 0xc53f | 0xc541 | 0xc545 | 0xc547 | 0xc54d => {
-            Some(Software::GHub)
-        }
-        _ => None,
-    }
+fn supported_receiver(product_id: u16) -> bool {
+    matches!(
+        product_id,
+        0xc548
+            | 0xc52b
+            | 0xc532
+            | 0xc539
+            | 0xc53a
+            | 0xc53d
+            | 0xc53f
+            | 0xc541
+            | 0xc545
+            | 0xc547
+            | 0xc54d
+    )
 }
 
 struct Receiver {
@@ -164,7 +139,7 @@ impl Receiver {
         (1..=100).contains(&n).then_some(n)
     }
 
-    fn device(&mut self, slot: u8, app: Software, receiver: &str) -> Device {
+    fn device(&mut self, slot: u8, receiver: &str) -> Device {
         let feature = self.feature(slot, 5);
         let name = feature
             .and_then(|i| self.name(slot, i))
@@ -194,7 +169,7 @@ impl Receiver {
             });
         Device {
             id,
-            source: Source::Receiver(app),
+            source: Source::Receiver,
             name,
             level: self.battery(slot),
             glyph: None,
@@ -213,13 +188,11 @@ pub fn devices() -> Vec<Device> {
         if info.vendor_id() != 0x046d
             || !matches!(info.bus_type(), BusType::Usb)
             || info.usage_page() != 0xff00
+            || !supported_receiver(info.product_id())
             || info.usage() != 2
         {
             continue;
         }
-        let Some(app) = software(info.product_id()) else {
-            continue;
-        };
         if !seen.insert(info.path()) {
             continue;
         }
@@ -229,7 +202,7 @@ pub fn devices() -> Vec<Device> {
                 sequence: 9,
             };
             for slot in receiver.online_slots() {
-                devices.push(receiver.device(slot, app, &info.path().to_string_lossy()));
+                devices.push(receiver.device(slot, &info.path().to_string_lossy()));
             }
         }
     }

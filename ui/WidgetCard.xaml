@@ -1,25 +1,16 @@
 <UserControl x:Class="TaskbarKit.Editor.WidgetCard"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <Expander x:Name="Details" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-    <Expander.Header>
-      <Grid ColumnSpacing="8" Padding="0,3" HorizontalAlignment="Stretch">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <Grid x:Name="Grip" Width="22" MinHeight="36" Background="Transparent" CanDrag="True" DragStarting="OnDragStarting" DropCompleted="OnDragCompleted"
-              ToolTipService.ToolTip="Перетащить виджет">
-          <FontIcon Glyph="&#xE700;" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-        </Grid>
-        <FontIcon x:Name="Icon" Grid.Column="1" FontSize="17"/>
-        <TextBlock x:Name="NameLabel" Grid.Column="2" VerticalAlignment="Center" TextWrapping="Wrap"/>
-        <ToggleSwitch x:Name="VisibilitySwitch" Grid.Column="3" MinWidth="0" OnContent="" OffContent="" VerticalAlignment="Center" Toggled="OnToggled"/>
-      </Grid>
-    </Expander.Header>
-    <StackPanel Spacing="8">
-      <StackPanel x:Name="Options" Spacing="8"/>
-      <StackPanel x:Name="DeviceOrder" Spacing="4" Visibility="Collapsed">
+  <StackPanel Spacing="4" MinWidth="275">
+      <StackPanel Orientation="Horizontal" Spacing="10">
+        <FontIcon x:Name="Icon" FontSize="16"/>
+        <TextBlock x:Name="NameLabel" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+      </StackPanel>
+      <Border Style="{StaticResource SettingsCard}"><ToggleSwitch x:Name="VisibilitySwitch" Header="Показывать на панели" OnContent="Вкл." OffContent="Выкл." Toggled="OnToggled"/></Border>
+      <StackPanel x:Name="Options" Spacing="4"/>
+      <Border x:Name="DeviceOrder" Style="{StaticResource SettingsCard}" Visibility="Collapsed"><StackPanel Spacing="4">
         <TextBlock Text="Порядок устройств"/>
         <StackPanel x:Name="Devices" Spacing="2"/>
-      </StackPanel>
+      </StackPanel></Border>
     </StackPanel>
-  </Expander>
 </UserControl>

@@ -1,4 +1,4 @@
-use crate::widgets::{Tile, Widget};
+use crate::widgets::Tile;
 use crate::{
     devices::Device,
     paint,
@@ -123,8 +123,7 @@ impl Tooltips {
         &mut self,
         layout: Option<&Layout>,
         devices: &[Device],
-        weather_tip: &str,
-        network_tip: &str,
+        readings: &[paint::Reading],
     ) {
         if self.window.is_null() {
             return;
@@ -160,19 +159,14 @@ impl Tooltips {
                     0,
                     dip(320, layout.dpi) as isize,
                 );
-                for (i, cell) in layout.cells.iter().enumerate() {
+                for cell in &layout.cells {
                     let text = match cell.tile {
-                        Tile::Widget(Widget::Weather) => weather_tip.to_owned(),
-                        Tile::Widget(Widget::Network) => network_tip.to_owned(),
-                        Tile::Widget(Widget::Processors) => {
-                            "Сверху — процессор, снизу — видеокарта NVIDIA.".into()
+                        Tile::Spacer => continue,
+                        Tile::Widget(n) | Tile::Compact(n, _) => {
+                            let Some(r) = readings.get(n) else { continue };
+                            r.tip.clone()
                         }
-                        Tile::Widget(Widget::Memory) => {
-                            "Сверху — использование ОЗУ, снизу — использование видеопамяти NVIDIA."
-                                .into()
-                        }
-                        Tile::Widget(Widget::Batteries) => continue,
-                        Tile::Device(n) => {
+                        Tile::Device(n, _) => {
                             let Some(d) = devices.get(n) else { continue };
                             format!(
                                 "{} · {}",
@@ -184,7 +178,7 @@ impl Tooltips {
                         }
                     };
                     let mut label: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-                    tool.uId = i + 1;
+                    tool.uId = self.labels.len() + 1;
                     tool.rect = cell.rect();
                     tool.lpszText = label.as_mut_ptr();
                     SendMessageW(self.window, TTM_ADDTOOLW, 0, &tool as *const _ as isize);

@@ -73,13 +73,16 @@ impl Kind {
 pub const ROW_KEYS: [&str; 2] = ["network-top", "network-bottom"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
-    kind: Kind,
+    pub kind: Kind,
     id: Option<u128>,
 }
 impl Source {
     pub const DEFAULTS: [Self; 2] = [Self::auto(Kind::Vpn), Self::auto(Kind::Ethernet)];
     const fn auto(kind: Kind) -> Self {
         Self { kind, id: None }
+    }
+    pub fn glyph(self) -> &'static str {
+        self.kind.glyph()
     }
     pub fn key(self) -> String {
         match self.id {
@@ -189,7 +192,7 @@ fn counters() -> Vec<Counter> {
     }
 }
 
-pub fn choices(selected: [Source; 2]) -> Vec<(Source, String)> {
+pub fn choices(selected: &[Source]) -> Vec<(Source, String)> {
     let mut options: Vec<_> = Kind::ALL
         .into_iter()
         .map(|k| (Source::auto(k), format!("{} · автоматически", k.name())))
@@ -203,7 +206,7 @@ pub fn choices(selected: [Source; 2]) -> Vec<(Source, String)> {
             format!("{} · {}", row.name, row.source.kind.name()),
         ));
     }
-    for source in selected {
+    for &source in selected {
         if !options.iter().any(|(s, _)| *s == source) {
             options.push((
                 source,
@@ -237,8 +240,8 @@ pub struct Line {
 #[derive(Clone, PartialEq)]
 pub struct RateLabel {
     pub outgoing: String,
-    /// Incoming value and the unit shared by both directions.
     pub incoming: String,
+    unit: &'static str,
 }
 
 impl Default for RateLabel {
@@ -246,16 +249,32 @@ impl Default for RateLabel {
         Self {
             outgoing: "—".into(),
             incoming: "—".into(),
+            unit: "",
         }
     }
 }
 
 impl std::fmt::Display for RateLabel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} / {}", self.outgoing, self.incoming)
+        write!(f, "{} / {}", self.incoming, self.with_unit(&self.outgoing))
     }
 }
 
+impl RateLabel {
+    fn with_unit(&self, value: &str) -> String {
+        if self.unit.is_empty() {
+            value.to_owned()
+        } else {
+            format!("{value} {}", self.unit)
+        }
+    }
+    pub fn full(&self) -> [String; 2] {
+        [
+            format!("↓ {}", self.with_unit(&self.incoming)),
+            format!("↑ {}", self.with_unit(&self.outgoing)),
+        ]
+    }
+}
 impl Speed {
     fn sample(now: &[Counter], last: &[Counter], elapsed: Duration) -> Self {
         Self(
@@ -288,18 +307,20 @@ impl Speed {
         )
     }
 
+    #[cfg(test)]
     pub fn rows(&self, sources: [Source; 2]) -> [Line; 2] {
-        sources.map(|s| {
-            let row = self.0.iter().find(|r| match s.id {
-                Some(_) => r.source == s,
-                None => r.source.kind == s.kind && (s.kind != Kind::Ethernet || r.hardware),
-            });
-            Line {
-                kind: s.kind,
-                name: row.map_or_else(|| s.kind.name().into(), |r| r.name.clone()),
-                rate: row.map_or_else(RateLabel::default, |r| r.rate.clone()),
-            }
-        })
+        sources.map(|s| self.line(s))
+    }
+    pub fn line(&self, s: Source) -> Line {
+        let row = self.0.iter().find(|r| match s.id {
+            Some(_) => r.source == s,
+            None => r.source.kind == s.kind && (s.kind != Kind::Ethernet || r.hardware),
+        });
+        Line {
+            kind: s.kind,
+            name: row.map_or_else(|| s.kind.name().into(), |r| r.name.clone()),
+            rate: row.map_or_else(RateLabel::default, |r| r.rate.clone()),
+        }
     }
 }
 
@@ -328,7 +349,8 @@ fn format_pair(sent: u64, received: u64) -> RateLabel {
     };
     RateLabel {
         outgoing: number(sent),
-        incoming: format!("{} {unit}", number(received)),
+        incoming: number(received),
+        unit,
     }
 }
 
@@ -373,8 +395,8 @@ mod tests {
         next[2].received += 6000;
         let sample = Speed::sample(&next, &before, Duration::from_secs(2));
         let [vpn, eth] = sample.rows(Source::DEFAULTS);
-        assert_eq!(vpn.rate.to_string(), "1,1 / 3,0 КБ/с");
-        assert_eq!(eth.rate.to_string(), "200 / 600 Б/с");
+        assert_eq!(vpn.rate.to_string(), "3,0 / 1,1 КБ/с");
+        assert_eq!(eth.rate.to_string(), "600 / 200 Б/с");
         assert_eq!(
             sample.rows([next[0].source, Source::auto(Kind::Wifi)])[0].name,
             "adapter 1"
@@ -392,6 +414,6 @@ mod tests {
         );
         assert_eq!(classify(53, false, "Meta Tunnel"), Some(Kind::Vpn));
         assert_eq!(Source::parse(&next[2].source.key()), Some(next[2].source));
-        assert_eq!(format_pair(50, 2_000_000).to_string(), "<0,1 / 2,0 МБ/с");
+        assert_eq!(format_pair(50, 2_000_000).to_string(), "2,0 / <0,1 МБ/с");
     }
 }

@@ -1,4 +1,4 @@
-use crate::widgets::{Field, Metric, Preferences};
+use crate::widgets::{Entry, Field};
 use std::{
     ffi::{CStr, c_void},
     io::Read,
@@ -12,7 +12,7 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ALREADY_EXISTS, FILETIME, FreeLibrary, GetLastError, HMODULE, HWND,
+            CloseHandle, ERROR_ALREADY_EXISTS, FILETIME, FreeLibrary, GetLastError, HMODULE,
         },
         System::{
             LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
@@ -41,6 +41,8 @@ const GIB: u64 = 1 << 30;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Gpu {
     pub clock_mhz: Option<u32>,
+    pub max_mhz: Option<u32>,
+    pub memory_temperature: Option<i32>,
     pub load: Option<u8>,
     pub temperature: Option<i32>,
     pub memory: Option<Usage>,
@@ -49,6 +51,7 @@ pub struct Gpu {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sensors {
     pub cpu_clock_mhz: Option<u32>,
+    pub cpu_max_mhz: Option<u32>,
     pub cpu_load: Option<u8>,
     pub gpu: Gpu,
     pub ram: Option<Usage>,
@@ -104,36 +107,58 @@ pub fn percent(value: Option<u8>) -> String {
 }
 
 impl Sensors {
-    pub fn processor_column(self, metric: Metric, cpu_temp: Option<i32>) -> [String; 2] {
-        match metric {
-            Metric::Temperature => [degrees(cpu_temp), degrees(self.gpu.temperature)],
-            Metric::Load => [percent(self.cpu_load), percent(self.gpu.load)],
-            Metric::Clock => [self.cpu_clock_mhz, self.gpu.clock_mhz].map(|mhz| {
-                mhz.map_or_else(
-                    || "—".into(),
-                    |n| format!("{:.2} ГГц", n as f64 / 1000.0).replace('.', ","),
+    pub fn reading(self, e: Entry, cpu_temp: Option<i32>, storage: &Storage) -> String {
+        let component = e.prefs.key(Field::Component);
+        let metric = e.prefs.key(Field::Reading);
+        if matches!(component, "cpu" | "gpu") {
+            let (temp, load, current, max) = if component == "cpu" {
+                (
+                    cpu_temp,
+                    self.cpu_load,
+                    self.cpu_clock_mhz,
+                    self.cpu_max_mhz,
                 )
-            }),
+            } else {
+                (
+                    self.gpu.temperature,
+                    self.gpu.load,
+                    self.gpu.clock_mhz,
+                    self.gpu.max_mhz,
+                )
+            };
+            let ghz = |n: u32| format!("{:.2}", n as f64 / 1000.).replace('.', ",");
+            return match metric {
+                "temperature" => degrees(temp),
+                "percent" => percent(load),
+                "current" => current.map_or_else(|| "—".into(), |n| format!("{} ГГц", ghz(n))),
+                _ if current.is_some() || max.is_some() => format!(
+                    "{} / {} ГГц",
+                    current.map(ghz).unwrap_or_else(|| "—".into()),
+                    max.map(ghz).unwrap_or_else(|| "—".into())
+                ),
+                _ => "—".into(),
+            };
         }
-    }
-
-    pub fn memory_rows(self, prefs: Preferences) -> [String; 2] {
-        let label = |field, usage: Option<Usage>| match prefs.key(field) {
-            "percent" => percent(usage.and_then(|sample| sample.used_percent)),
-            "used-gb" => usage.map_or_else(
+        let (temp, usage) = match component {
+            "ram" => (storage.ram_temperature, self.ram),
+            "vram" => (self.gpu.memory_temperature, self.gpu.memory),
+            _ => storage
+                .disk(e)
+                .map_or((None, None), |d| (d.temperature, d.usage)),
+        };
+        match metric {
+            "temperature" => degrees(temp),
+            "percent" => percent(usage.and_then(|u| u.used_percent)),
+            "current" => usage.map_or_else(
                 || "—".into(),
-                |sample| format!("{} ГБ", gib_label(sample.used_tenths)),
+                |u| format!("{} ГБ", gib_label(u.used_tenths)),
             ),
             _ => memory_label(usage),
-        };
-        [
-            label(Field::RamDisplay, self.ram),
-            label(Field::VramDisplay, self.gpu.memory),
-        ]
+        }
     }
 }
 
-fn cpu_clock_mhz(cores: &mut [PROCESSOR_POWER_INFORMATION]) -> Option<u32> {
+fn cpu_clock_mhz(cores: &mut [PROCESSOR_POWER_INFORMATION]) -> Option<(Option<u32>, Option<u32>)> {
     let len = u32::try_from(std::mem::size_of_val(cores)).ok()?;
     if cores.is_empty()
         || unsafe {
@@ -148,13 +173,17 @@ fn cpu_clock_mhz(cores: &mut [PROCESSOR_POWER_INFORMATION]) -> Option<u32> {
     {
         return None;
     }
-    let mut total = 0u64;
-    let mut count = 0u64;
-    for core in cores.iter().filter(|core| core.CurrentMhz > 0) {
-        total += u64::from(core.CurrentMhz);
-        count += 1;
-    }
-    total.checked_div(count).map(|mhz| mhz as u32)
+    let mean = |frequency: fn(&PROCESSOR_POWER_INFORMATION) -> u32| {
+        let (total, count) = cores
+            .iter()
+            .map(frequency)
+            .filter(|n| *n > 0)
+            .fold((0u64, 0u64), |(total, count), mhz| {
+                (total + u64::from(mhz), count + 1)
+            });
+        total.checked_div(count).map(|mhz| mhz as u32)
+    };
+    Some((mean(|c| c.CurrentMhz), mean(|c| c.MaxMhz)))
 }
 
 #[derive(Clone, Copy)]
@@ -257,7 +286,21 @@ impl Drop for Library {
     }
 }
 type Device = *mut c_void;
+#[repr(C)]
+#[derive(Default)]
+struct NvmlField {
+    id: u32,
+    scope: u32,
+    timestamp: i64,
+    latency: i64,
+    kind: i32,
+    status: i32,
+    value: u64,
+}
+type ClockReader = unsafe extern "C" fn(Device, u32, *mut u32) -> i32;
 struct Nvml {
+    max_clock: Option<ClockReader>,
+    fields: Option<unsafe extern "C" fn(Device, i32, *mut NvmlField) -> i32>,
     _library: Library,
     utilization: Option<ReadUtilization>,
     clock: Option<unsafe extern "C" fn(Device, u32, *mut u32) -> i32>,
@@ -307,6 +350,15 @@ impl Nvml {
                 return None;
             }
             Some(Self {
+                max_clock: symbol(c"nvmlDeviceGetMaxClockInfo")
+                    .map(|f| std::mem::transmute::<_, ClockReader>(f)),
+                fields:
+                    symbol(c"nvmlDeviceGetFieldValues").map(|f| {
+                        std::mem::transmute::<
+                            _,
+                            unsafe extern "C" fn(Device, i32, *mut NvmlField) -> i32,
+                        >(f)
+                    }),
                 _library: library,
                 utilization,
                 clock,
@@ -325,6 +377,27 @@ impl Nvml {
         unsafe {
             let temp_status = (self.temperature)(self.device, 0, &mut temperature);
             Gpu {
+                max_mhz: self.max_clock.and_then(|read| {
+                    let mut mhz = 0;
+                    (read(self.device, 0, &mut mhz) == 0 && mhz > 0).then_some(mhz)
+                }),
+                memory_temperature: self.fields.and_then(|read| {
+                    let mut field = NvmlField {
+                        id: 82,
+                        ..Default::default()
+                    };
+                    if read(self.device, 1, &mut field) != 0 || field.status != 0 {
+                        return None;
+                    }
+                    let n = match field.kind {
+                        0 => f64::from_bits(field.value),
+                        1 | 2 => field.value as u32 as f64,
+                        3 => field.value as f64,
+                        4 => field.value as i64 as f64,
+                        _ => return None,
+                    };
+                    (-50.0..=150.0).contains(&n).then(|| n.round() as i32)
+                }),
                 clock_mhz: self.clock.and_then(|read| {
                     let mut mhz = 0;
                     const NVML_CLOCK_GRAPHICS: u32 = 0;
@@ -390,8 +463,10 @@ pub fn monitor(mut publish: impl FnMut(Sensors) -> bool) {
             .zip(previous_cpu)
             .and_then(|(now, last)| now.load_since(last));
         previous_cpu = cpu;
+        let (cpu_clock_mhz, cpu_max_mhz) = cpu_clock_mhz(&mut cores).unwrap_or_default();
         if !publish(Sensors {
-            cpu_clock_mhz: cpu_clock_mhz(&mut cores),
+            cpu_clock_mhz,
+            cpu_max_mhz,
             cpu_load,
             gpu,
             ram: ram_sample(installed),
@@ -402,6 +477,90 @@ pub fn monitor(mut publish: impl FnMut(Sensors) -> bool) {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Storage {
+    pub disks: Vec<Disk>,
+    ram_temperature: Option<i32>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disk {
+    pub id: u64,
+    pub kind: String,
+    pub name: String,
+    temperature: Option<i32>,
+    usage: Option<Usage>,
+}
+impl Storage {
+    pub fn disk(&self, e: Entry) -> Option<&Disk> {
+        self.disks
+            .iter()
+            .find(|d| d.kind == e.prefs.key(Field::Component) && e.disk.is_none_or(|id| d.id == id))
+    }
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let sample: serde_json::Value = serde_json::from_slice(data).ok()?;
+        let temp = |v: &serde_json::Value| {
+            v.as_f64()
+                .filter(|n| (-50.0..=150.0).contains(n))
+                .map(|n| n.round() as i32)
+        };
+        let mut disks = Vec::new();
+        for row in sample["disks"].as_array()? {
+            let (Some(key), Some(kind), Some(name)) = (
+                row["id"].as_str(),
+                row["kind"].as_str(),
+                row["name"].as_str(),
+            ) else {
+                continue;
+            };
+            if key.is_empty() || !matches!(kind, "ssd" | "hdd") {
+                continue;
+            }
+            // Stable FNV-1a key for a Windows disk identifier with arbitrary whitespace.
+            let id = key.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+            });
+            let usage =
+                row["total"]
+                    .as_u64()
+                    .zip(row["free"].as_u64())
+                    .and_then(|(total, free)| {
+                        (total > 0 && free <= total)
+                            .then(|| Usage::new(total - free, Some(total), total))
+                    });
+            disks.push(Disk {
+                id,
+                kind: kind.into(),
+                name: name.into(),
+                temperature: temp(&row["temperature"]),
+                usage,
+            });
+        }
+        Some(Self {
+            disks,
+            ram_temperature: temp(&sample["ram"]),
+        })
+    }
+    pub fn sample() -> Self {
+        Self::sample_bytes()
+            .and_then(|bytes| Self::parse(&bytes))
+            .unwrap_or_default()
+    }
+    fn sample_bytes() -> Option<Vec<u8>> {
+        powershell()
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                include_str!("storage.ps1"),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| o.stdout)
+    }
+}
 fn ryzen_cli() -> Option<PathBuf> {
     let mut buffer = [0; 260];
     unsafe {
@@ -422,25 +581,134 @@ fn ryzen_cli() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-pub fn request_cpu(owner: HWND) {
-    let (Some(cli), Ok(app)) = (ryzen_cli(), std::env::current_exe()) else {
-        return;
-    };
-    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<_>>();
-    let app = wide(app.as_os_str());
-    let args = wide(format!("--ryzen-sensor {}", std::process::id()).as_ref());
-    let cwd = wide(cli.parent().unwrap().as_os_str());
-    unsafe {
-        ShellExecuteW(
-            owner,
-            w!("runas"),
-            app.as_ptr(),
-            args.as_ptr(),
-            cwd.as_ptr(),
-            SW_HIDE,
-        );
+fn powershell() -> Command {
+    let mut system = [0u16; 260];
+    let len = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(
+            system.as_mut_ptr(),
+            system.len() as u32,
+        )
+    } as usize;
+    let system = PathBuf::from(String::from_utf16_lossy(&system[..len.min(system.len())]));
+    let mut cmd = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+    cmd.current_dir(&system).creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+pub fn install_sensor_task() -> std::io::Result<()> {
+    let result = powershell()
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("sensor_setup.ps1"),
+        ])
+        .env("TASKBARKIT_SENSOR_SOURCE", std::env::current_exe()?)
+        .output()?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&result.stderr).trim().to_owned(),
+        ))
     }
 }
+
+// Only the fixed, installed sensor action runs elevated. The editor and shell actions
+// keep the interactive user's normal token.
+pub fn start_sensors(manual: bool, login: bool) -> std::io::Result<()> {
+    if !manual {
+        let run = powershell().args(["-NoProfile","-NonInteractive","-Command",
+        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $t=$s.GetFolder('\\').GetTask(\"TaskbarKit Sensors $sid\"); [void]$t.Run($null)"]).output()?;
+        if run.status.success() {
+            return Ok(());
+        }
+    }
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(std::io::ErrorKind::NotFound)?)
+        .join("TaskbarKit");
+    std::fs::create_dir_all(&dir)?;
+    let attempted = dir.join("sensor-setup");
+    if !manual && (login || attempted.exists()) {
+        return Ok(());
+    }
+    std::fs::write(&attempted, b"1")?;
+    let exe: Vec<_> = std::env::current_exe()?
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            w!("runas"),
+            exe.as_ptr(),
+            w!("--install-sensors"),
+            null(),
+            SW_HIDE,
+        )
+    };
+    if result as isize <= 32 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub fn sensor_worker() {
+    use windows_sys::Win32::{
+        System::DataExchange::COPYDATASTRUCT,
+        UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COPYDATA},
+    };
+    let window = unsafe { FindWindowW(w!("TaskbarKit.TaskbarStrip"), null()) };
+    if window.is_null() {
+        return;
+    }
+    let mut parent = 0;
+    unsafe {
+        GetWindowThreadProcessId(window, &mut parent);
+    }
+    if parent == 0 {
+        return;
+    }
+    thread::spawn(move || cpu_helper(parent));
+    loop {
+        let alive = || unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(window, &mut pid);
+            pid == parent
+        };
+        if !alive() {
+            break;
+        }
+        if let Some(data) =
+            Storage::sample_bytes().filter(|v| !v.is_empty() && v.len() <= 1024 * 1024)
+            && alive()
+        {
+            let packet = COPYDATASTRUCT {
+                dwData: STORAGE_PACKET,
+                cbData: data.len() as u32,
+                lpData: data.as_ptr() as *mut _,
+            };
+            unsafe {
+                SendMessageTimeoutW(
+                    window,
+                    WM_COPYDATA,
+                    0,
+                    &packet as *const _ as isize,
+                    SMTO_ABORTIFHUNG,
+                    2000,
+                    null_mut(),
+                );
+            }
+        }
+        for _ in 0..30 {
+            if !alive() {
+                return;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+pub const STORAGE_PACKET: usize = 0x54424b53;
 
 fn cpu_from_output(text: &str) -> Option<i32> {
     text.lines().find_map(|line| {
@@ -541,56 +809,37 @@ mod tests {
         assert_eq!(memory_label(None), "—");
     }
     #[test]
-    fn hardware_rows_use_independent_formats() {
+    fn readings_keep_zero_missing_and_capacity_independent() {
+        let storage=Storage::parse(br#"{"disks":[{"id":"stable","kind":"ssd","name":"SSD","total":10737418240,"free":10737418240,"temperature":35}],"ram":null}"#).unwrap();
         let sensors = Sensors {
-            cpu_load: Some(23),
-            cpu_clock_mhz: Some(4620),
-            gpu: Gpu {
-                load: Some(8),
-                clock_mhz: Some(1350),
-                memory: Some(Usage::new(GIB, Some(16 * GIB), 16 * GIB)),
-                ..Default::default()
-            },
+            cpu_clock_mhz: Some(4250),
+            cpu_max_mhz: Some(4900),
+            cpu_load: Some(0),
             ram: Some(Usage::new(30 * GIB, Some(64 * GIB), 60 * GIB)),
-        };
-        let mut prefs = Preferences::default();
-        assert_eq!(sensors.processor_column(Metric::Load, None), ["23%", "8%"]);
-        assert_eq!(sensors.memory_rows(prefs), ["30/64 ГБ", "1/16 ГБ"]);
-        prefs.set(Field::RamDisplay, 1);
-        assert_eq!(
-            sensors.processor_column(Metric::Temperature, Some(51)),
-            ["51 °C", "—"]
-        );
-        assert_eq!(sensors.memory_rows(prefs), ["50%", "1/16 ГБ"]);
-        prefs.set(Field::VramDisplay, 1);
-        assert_eq!(
-            sensors.processor_column(Metric::Clock, None),
-            ["4,62 ГГц", "1,35 ГГц"]
-        );
-        assert_eq!(sensors.memory_rows(prefs), ["50%", "6%"]);
-        assert_eq!(
-            Sensors::default().processor_column(Metric::Clock, None),
-            ["—", "—"]
-        );
-        assert_eq!(Sensors::default().memory_rows(prefs), ["—", "—"]);
-    }
-
-    #[test]
-    fn used_memory_format_is_independent_of_capacity_and_other_row() {
-        let sensors = Sensors {
-            ram: Some(Usage::new(251 * GIB / 10, None, 60 * GIB)),
             gpu: Gpu {
-                memory: Some(Usage::new(26 * GIB / 10, Some(16 * GIB), 16 * GIB)),
+                memory: Some(Usage::new(GIB, Some(16 * GIB), 16 * GIB)),
                 ..Default::default()
             },
             ..Default::default()
         };
-        let mut prefs = Preferences::default();
-        prefs.set(Field::VramDisplay, 2);
-        assert_eq!(sensors.memory_rows(prefs), ["25,1/— ГБ", "2,6 ГБ"]);
-        prefs.set(Field::RamDisplay, 2);
-        assert_eq!(sensors.memory_rows(prefs), ["25,1 ГБ", "2,6 ГБ"]);
-        assert_eq!(Sensors::default().memory_rows(prefs), ["—", "—"]);
+        let mut e = crate::widgets::Settings::default().entries[0];
+        let rows = |e: &mut Entry, component| {
+            e.prefs.set(Field::Component, component);
+            [0, 1, 2, 3].map(|reading| {
+                e.prefs.set(Field::Reading, reading);
+                sensors.reading(*e, Some(0), &storage)
+            })
+        };
+        assert_eq!(
+            rows(&mut e, 0),
+            ["0%", "0 °C", "4,25 ГГц", "4,25 / 4,90 ГГц"]
+        );
+        assert_eq!(rows(&mut e, 2), ["50%", "—", "30 ГБ", "30/64 ГБ"]);
+        assert_eq!(rows(&mut e, 3), ["6%", "—", "1 ГБ", "1/16 ГБ"]);
+        assert_eq!(rows(&mut e, 4), ["0%", "35 °C", "0 ГБ", "0/10 ГБ"]);
+        e.disk = Some(0);
+        assert_eq!(rows(&mut e, 4), ["—", "—", "—", "—"]);
+        assert_eq!(rows(&mut e, 5), ["—", "—", "—", "—"]);
     }
 
     #[test]

@@ -1,55 +1,113 @@
+mod legacy;
 use crate::network::{ROW_KEYS, Source as NetworkSource};
+use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, io, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Widget {
     Weather,
     Network,
-    Processors,
-    Memory,
+    Hardware,
     Batteries,
+    Spacer,
 }
-use Widget::*;
-
 impl Widget {
-    pub const ALL: [Self; 5] = [Weather, Network, Processors, Memory, Batteries];
+    pub const ALL: [Self; 5] = [
+        Self::Weather,
+        Self::Network,
+        Self::Hardware,
+        Self::Batteries,
+        Self::Spacer,
+    ];
     pub fn key(self) -> &'static str {
-        ["weather", "network", "processors", "memory", "batteries"][self as usize]
+        ["weather", "network", "hardware", "batteries", "spacer"][self as usize]
     }
     pub fn label(self) -> &'static str {
         [
             "Погода",
-            "Скорость сети",
-            "CPU и GPU",
-            "Оперативная и видеопамять",
+            "Подключение",
+            "Аппаратный показатель",
             "Заряд устройств",
+            "Отступ",
         ][self as usize]
     }
     pub fn glyph(self) -> &'static str {
-        ["\u{e753}", "\u{e968}", "\u{e9ca}", "\u{e950}", "\u{e83f}"][self as usize]
+        ["\u{e753}", "\u{e968}", "\u{e9ca}", "\u{e83f}", "\u{e7ad}"][self as usize]
+    }
+    pub fn full_height_only(self) -> bool {
+        matches!(self, Self::Batteries | Self::Spacer)
+    }
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|w| w.key() == key)
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Full,
+    Upper,
+    Lower,
+    Joined,
+}
+impl Slot {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Upper => "upper",
+            Self::Lower => "lower",
+            Self::Joined => "joined",
+        }
+    }
+    pub fn parse(key: &str) -> Option<Self> {
+        [Self::Full, Self::Upper, Self::Lower, Self::Joined]
+            .into_iter()
+            .find(|s| s.key() == key)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChargeGroup {
+    pub id: u64,
+    pub display: u8,
+    pub stacked: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
-    Widget(Widget),
-    Device(usize),
+    Spacer,
+    Widget(usize),
+    Compact(usize, Slot),
+    Device(usize, Option<ChargeGroup>),
 }
 impl Tile {
     pub fn device(self) -> Option<usize> {
-        if let Self::Device(i) = self {
+        if let Self::Device(i, _) = self {
             Some(i)
         } else {
             None
         }
     }
+    pub fn charge_style(self, fallback: Preferences) -> Preferences {
+        if let Self::Device(_, Some(group)) = self {
+            let mut p = Preferences::default();
+            p.set(Field::BatteryDisplay, group.display as usize);
+            p.set(Field::BatteryTwoRows, usize::from(group.stacked));
+            p
+        } else {
+            fallback
+        }
+    }
+    pub fn group(self) -> Option<u64> {
+        match self {
+            Self::Device(_, Some(group)) => Some(group.id),
+            _ => None,
+        }
+    }
+    pub fn entry(self) -> Option<usize> {
+        match self {
+            Self::Widget(i) | Self::Compact(i, _) => Some(i),
+            _ => None,
+        }
+    }
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Entry {
-    pub widget: Widget,
-    pub right: bool,
-    pub enabled: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Interval,
@@ -64,9 +122,17 @@ pub enum Field {
     ShowClock,
     RamDisplay,
     VramDisplay,
+    BatteryTwoRows,
+    Icon,
+    WeatherRows,
+    NetworkRows,
+    Size,
+    Component,
+    Reading,
+    BatteryClick,
 }
 impl Field {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 20] = [
         Self::Interval,
         Self::Provider,
         Self::NetworkClick,
@@ -79,15 +145,23 @@ impl Field {
         Self::ShowClock,
         Self::RamDisplay,
         Self::VramDisplay,
+        Self::BatteryTwoRows,
+        Self::Icon,
+        Self::WeatherRows,
+        Self::NetworkRows,
+        Self::Size,
+        Self::Component,
+        Self::Reading,
+        Self::BatteryClick,
     ];
     pub fn fields(widget: Widget) -> &'static [Field] {
         use Field::*;
         match widget {
-            Weather => &[Interval, Provider, WeatherClick],
-            Network => &[NetworkClick],
-            Processors => &[ShowLoad, ShowClock, ShowTemperature, ProcessorClick],
-            Memory => &[RamDisplay, VramDisplay, MemoryClick],
-            Batteries => &[BatteryDisplay],
+            Widget::Weather => &[WeatherRows, Icon, Interval, Provider, WeatherClick],
+            Widget::Network => &[NetworkRows, Icon, NetworkClick],
+            Widget::Hardware => &[Component, Reading, Size, Icon],
+            Widget::Batteries => &[BatteryDisplay, BatteryTwoRows, BatteryClick],
+            Widget::Spacer => &[],
         }
     }
     pub fn key(self) -> &'static str {
@@ -104,6 +178,14 @@ impl Field {
             "show-clock",
             "ram-display",
             "vram-display",
+            "battery-two-rows",
+            "icon",
+            "weather-rows",
+            "network-rows",
+            "size",
+            "component",
+            "reading",
+            "battery-click",
         ][self as usize]
     }
     pub fn label(self) -> &'static str {
@@ -111,16 +193,39 @@ impl Field {
             Self::Interval => "Обновление",
             Self::Provider => "Источник",
             Self::BatteryDisplay => "На панели",
+            Self::BatteryTwoRows => "В два ряда",
             Self::ShowTemperature => "Температура",
             Self::ShowLoad => "Загрузка, %",
             Self::ShowClock => "Частота",
             Self::RamDisplay => "ОЗУ",
             Self::VramDisplay => "VRAM",
+            Self::Icon => "Показывать значок",
+            Self::WeatherRows | Self::NetworkRows => "Вид",
+            Self::Size => "Размер",
+            Self::Component => "Компонент",
+            Self::Reading => "Показатель",
             _ => "При нажатии",
         }
     }
     pub fn choices(self) -> &'static [(&'static str, &'static str)] {
         match self {
+            Self::WeatherRows => &[("two", "Две строки"), ("one", "Одна строка")],
+            Self::NetworkRows => &[("compact", "Компактный"), ("full", "Две строки")],
+            Self::Size => &[("small", "Маленький"), ("large", "Крупный")],
+            Self::Component => &[
+                ("cpu", "CPU"),
+                ("gpu", "GPU"),
+                ("ram", "ОЗУ"),
+                ("vram", "VRAM"),
+                ("ssd", "SSD"),
+                ("hdd", "HDD"),
+            ],
+            Self::Reading => &[
+                ("percent", "Проценты"),
+                ("temperature", "Температура"),
+                ("current", "Текущее значение"),
+                ("ratio", "Текущее / максимум"),
+            ],
             Self::Interval => &[
                 ("5", "5 минут"),
                 ("15", "15 минут"),
@@ -128,6 +233,7 @@ impl Field {
                 ("60", "1 час"),
             ],
             Self::Provider => &[("yandex", "Яндекс Погода"), ("open-meteo", "Open-Meteo")],
+            Self::BatteryClick => &[("bluetooth", "Меню Bluetooth"), ("none", "Ничего")],
             Self::WeatherClick => &[("yandex", "Яндекс Погода"), ("none", "Ничего")],
             Self::NetworkClick => &[
                 ("speedtest", "Speedtest"),
@@ -136,15 +242,22 @@ impl Field {
             ],
             Self::ProcessorClick => &[("none", "Ничего"), ("taskmgr", "Диспетчер задач · ЦП")],
             Self::MemoryClick => &[("none", "Ничего"), ("taskmgr", "Диспетчер задач · память")],
-            Self::ShowTemperature | Self::ShowLoad | Self::ShowClock => {
-                &[("off", "Выкл."), ("on", "Вкл.")]
-            }
+            Self::ShowTemperature
+            | Self::ShowLoad
+            | Self::ShowClock
+            | Self::BatteryTwoRows
+            | Self::Icon => &[("off", "Выкл."), ("on", "Вкл.")],
             Self::RamDisplay | Self::VramDisplay => &[
                 ("gb", "Занято / всего, ГБ"),
                 ("percent", "Занято, %"),
                 ("used-gb", "Занято, ГБ"),
             ],
-            Self::BatteryDisplay => &[("percent", "Значки и проценты"), ("icons", "Только значки")],
+            Self::BatteryDisplay => &[
+                ("percent", "Значки и проценты"),
+                ("icons", "Только значки"),
+                ("level", "Иконка с зарядом"),
+                ("level-below", "Иконка с зарядом и процентом снизу"),
+            ],
         }
     }
 }
@@ -152,7 +265,7 @@ impl Field {
 pub struct Preferences([usize; Field::ALL.len()]);
 impl Default for Preferences {
     fn default() -> Self {
-        Self([1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0])
+        Self([1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0])
     }
 }
 impl Preferences {
@@ -174,6 +287,12 @@ impl Preferences {
     }
     pub fn percentages(self) -> bool {
         self.key(Field::BatteryDisplay) == "percent"
+    }
+    pub fn charge_below(self) -> bool {
+        self.key(Field::BatteryDisplay) == "level-below"
+    }
+    pub fn battery_two_rows(self) -> bool {
+        !self.charge_below() && self.key(Field::BatteryTwoRows) == "on"
     }
     pub fn weather(self) -> (&'static str, u64) {
         (
@@ -199,27 +318,187 @@ impl Metric {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Entry {
+    pub id: u64,
+    pub widget: Widget,
+    pub slot: Slot,
+    pub panel: usize,
+    pub enabled: bool,
+    pub prefs: Preferences,
+    pub source: NetworkSource,
+    pub disk: Option<u64>,
+}
+impl Entry {
+    pub fn compact(self) -> bool {
+        self.slot != Slot::Full
+    }
+    fn default_slot(&self, previous: Option<&Entry>) -> Slot {
+        let small = match self.widget {
+            Widget::Hardware => self.prefs.key(Field::Size) == "small",
+            Widget::Network => self.prefs.key(Field::NetworkRows) == "compact",
+            _ => false,
+        };
+        if !small {
+            Slot::Full
+        } else if previous.is_some_and(|p| p.panel == self.panel && p.slot == Slot::Upper) {
+            Slot::Joined
+        } else {
+            Slot::Upper
+        }
+    }
+    fn set_slot(&mut self, slot: Slot) {
+        self.slot = slot;
+        let large = usize::from(slot == Slot::Full);
+        match self.widget {
+            Widget::Hardware => self.prefs.set(Field::Size, large),
+            Widget::Network => self.prefs.set(Field::NetworkRows, large),
+            _ => {}
+        }
+    }
+    pub fn fields(self) -> Vec<Field> {
+        let mut fields = Field::fields(self.widget).to_vec();
+        if self.widget == Widget::Hardware {
+            match self.prefs.key(Field::Component) {
+                "cpu" | "gpu" => fields.push(Field::ProcessorClick),
+                "ram" | "vram" => fields.push(Field::MemoryClick),
+                _ => {}
+            }
+        }
+        fields
+    }
+    pub fn editable_fields(self) -> impl Iterator<Item = Field> {
+        self.fields().into_iter().filter(move |f| {
+            !matches!(
+                f,
+                Field::Component | Field::Reading | Field::Size | Field::NetworkRows
+            ) && !(*f == Field::WeatherRows && self.compact())
+        })
+    }
+    fn reading_choices(component: &str) -> &'static [(&'static str, &'static str)] {
+        match component {
+            "cpu" | "gpu" => &[
+                ("percent", "Загрузка, %"),
+                ("temperature", "Температура"),
+                ("current", "Частота"),
+                ("ratio", "Частота / максимум"),
+            ],
+            _ => &[
+                ("percent", "Занято, %"),
+                ("temperature", "Температура"),
+                ("current", "Занято, ГБ"),
+                ("ratio", "Занято / всего, ГБ"),
+            ],
+        }
+    }
+    pub fn library_readings(
+        component: &str,
+    ) -> impl Iterator<Item = (usize, (&'static str, &'static str))> {
+        Self::reading_choices(component)
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(move |(_, (key, _))| {
+                !(matches!(component, "ram" | "vram") && *key == "temperature")
+            })
+    }
+    pub fn label(self) -> String {
+        if self.widget == Widget::Hardware {
+            format!(
+                "{} · {}",
+                Field::Component.choices()[self.prefs.index(Field::Component)].1,
+                Self::reading_choices(self.prefs.key(Field::Component))
+                    [self.prefs.index(Field::Reading)]
+                .1
+            )
+        } else {
+            self.widget.label().into()
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Align {
+    Left,
+    Right,
+    Center,
+    Evenly,
+    Between,
+}
+impl Align {
+    pub const ALL: [Self; 5] = [
+        Self::Left,
+        Self::Right,
+        Self::Center,
+        Self::Evenly,
+        Self::Between,
+    ];
+    pub fn key(self) -> &'static str {
+        ["left", "right", "center", "space-evenly", "space-between"][self as usize]
+    }
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.key() == key)
+    }
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Monitors {
+    Primary,
+    All,
+    Selected(BTreeSet<String>),
+}
+impl Monitors {
+    pub fn shows(&self, id: &str, primary: bool) -> bool {
+        match self {
+            Self::Primary => primary,
+            Self::All => true,
+            Self::Selected(ids) => ids.contains(id),
+        }
+    }
+    pub fn json(&self) -> serde_json::Value {
+        match self {
+            Self::All => "all".into(),
+            Self::Primary => "primary".into(),
+            Self::Selected(ids) => serde_json::json!(ids),
+        }
+    }
+    pub fn parse(v: &serde_json::Value) -> Option<Self> {
+        match v.as_str() {
+            Some("all") => Some(Self::All),
+            Some("primary") => Some(Self::Primary),
+            _ => Some(Self::Selected(serde_json::from_value(v.clone()).ok()?)),
+        }
+    }
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Panel {
+    pub name: Option<String>,
+    pub id: usize,
+    pub right: bool,
+    pub monitors: Monitors,
+    pub align: Align,
+}
+impl Panel {
+    pub fn new(id: usize, right: bool) -> Self {
+        Self {
+            id,
+            right,
+            name: None,
+            monitors: Monitors::Primary,
+            align: if right { Align::Right } else { Align::Left },
+        }
+    }
+    pub fn defaults() -> Vec<Self> {
+        vec![Self::new(0, false), Self::new(1, true)]
+    }
+}
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Settings {
-    pub network: [NetworkSource; 2],
+    pub panels: Vec<Panel>,
     pub entries: Vec<Entry>,
-    pub preferences: Preferences,
+    pub selections: BTreeMap<u64, BTreeSet<String>>,
 }
-
 impl Default for Settings {
     fn default() -> Self {
-        Self {
-            entries: Widget::ALL
-                .into_iter()
-                .map(|widget| Entry {
-                    widget,
-                    right: widget == Batteries,
-                    enabled: true,
-                })
-                .collect(),
-            network: NetworkSource::DEFAULTS,
-            preferences: Preferences::default(),
-        }
+        Self::decode("")
     }
 }
 impl Settings {
@@ -230,110 +509,388 @@ impl Settings {
                 .join("widgets.txt"),
         )
     }
-    fn decode(text: &str) -> Self {
-        let mut entries = Vec::new();
+    pub fn add(&mut self, key: &str, reading: Option<&str>, panel: usize) -> Option<u64> {
         let mut prefs = Preferences::default();
-        let mut network = NetworkSource::DEFAULTS;
-        let mut legacy = Vec::new();
-        let mut legacy_ghz = [false; 2];
-        let mut legacy_taskmgr = [false; 2];
-        for line in text.lines() {
-            let fields: Vec<_> = line.split_whitespace().collect();
-            if let ["option", key, value] = fields.as_slice() {
-                if let Some(i) = ROW_KEYS.iter().position(|k| k == key)
-                    && let Some(source) = NetworkSource::parse(value)
-                {
-                    network[i] = source;
-                    continue;
+        let widget =
+            if let Some(component) = Field::Component.choices().iter().position(|v| v.0 == key) {
+                let reading = reading?;
+                let (metric, _) = Entry::library_readings(key).find(|(_, (k, _))| *k == reading)?;
+                prefs.set(Field::Component, component);
+                prefs.set(Field::Reading, metric);
+                Widget::Hardware
+            } else {
+                if reading.is_some() {
+                    return None;
                 }
-                match *key {
-                    "cpu-display" => legacy_ghz[0] = *value == "ghz",
-                    "gpu-display" => legacy_ghz[1] = *value == "ghz",
-                    "temperature-click" => legacy_taskmgr[0] = *value == "taskmgr",
-                    "load-click" => legacy_taskmgr[1] = *value == "taskmgr",
-                    _ => {}
+                Widget::parse(key).filter(|w| *w != Widget::Hardware)?
+            };
+        let id = self
+            .entries
+            .iter()
+            .map(|e| e.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)?;
+        self.panels.iter().find(|p| p.id == panel)?;
+        let at = self.entries.partition_point(|e| e.panel <= panel);
+        let mut entry = Entry {
+            id,
+            widget,
+            panel,
+            slot: Slot::Full,
+            enabled: true,
+            prefs,
+            disk: None,
+            source: NetworkSource::DEFAULTS[1],
+        };
+        entry.slot = entry.default_slot(self.entries[..at].last());
+        if widget == Widget::Batteries && self.entries.iter().any(|e| e.widget == widget) {
+            self.selections.insert(id, BTreeSet::new());
+        }
+        self.entries.insert(at, entry);
+        Some(id)
+    }
+    pub fn clone_panel(&mut self, id: usize, visible_devices: &BTreeSet<String>) -> Option<()> {
+        let index = self.panels.iter().position(|p| p.id == id)?;
+        let mut panel = self.panels[index].clone();
+        panel.id = self.panels.iter().map(|p| p.id).max()?.checked_add(1)?;
+        let name = panel.name.take().unwrap_or_else(|| match id {
+            0 => "Левая панель".into(),
+            1 => "Правая панель".into(),
+            _ => format!("Панель {}", id + 1),
+        });
+        panel.name = Some(format!("{name} (копия)"));
+        let mut copies: Vec<_> = self
+            .entries
+            .iter()
+            .copied()
+            .filter(|e| e.panel == id)
+            .collect();
+        let last = self.entries.iter().map(|e| e.id).max().unwrap_or(0);
+        last.checked_add(copies.len() as u64)?;
+        for (i, entry) in copies.iter_mut().enumerate() {
+            let new_id = last + (i as u64 + 1);
+            if entry.widget == Widget::Batteries {
+                let selection = self
+                    .selections
+                    .get(&entry.id)
+                    .unwrap_or(visible_devices)
+                    .clone();
+                self.selections.insert(new_id, selection);
+            }
+            entry.id = new_id;
+            entry.panel = panel.id;
+        }
+        self.panels.insert(index + 1, panel);
+        self.entries.extend(copies);
+        Some(())
+    }
+
+    pub fn remove_panel(&mut self, id: usize) -> Option<()> {
+        let index = self.panels.iter().position(|p| p.id == id)?;
+        self.panels.remove(index);
+        self.entries.retain(|e| {
+            if e.panel == id {
+                self.selections.remove(&e.id);
+                return false;
+            }
+            true
+        });
+        Some(())
+    }
+
+    fn migrate(text: &str) -> Self {
+        let old = legacy::Settings::decode(text);
+        let mut entries = Vec::new();
+        for group in old.entries {
+            let mut add = |widget, component, reading, source| {
+                let mut prefs = old.preferences;
+                prefs.set(Field::Component, component);
+                prefs.set(Field::Reading, reading);
+                let mut e = Entry {
+                    slot: Slot::Full,
+                    id: entries.len() as u64 + 1,
+                    widget,
+                    panel: usize::from(group.right),
+                    enabled: group.enabled,
+                    prefs,
+                    source,
+                    disk: None,
+                };
+                e.slot = e.default_slot(entries.last());
+                entries.push(e);
+            };
+            let source = old.network[0];
+            match group.widget {
+                legacy::Widget::Weather => add(Widget::Weather, 0, 0, source),
+                legacy::Widget::Batteries => add(Widget::Batteries, 0, 0, source),
+                legacy::Widget::Network => {
+                    for source in old.network {
+                        add(Widget::Network, 0, 0, source)
+                    }
                 }
-                if let Some(f) = Field::ALL.into_iter().find(|f| f.key() == *key)
-                    && let Some(i) = f.choices().iter().position(|&(k, _)| k == *value)
-                {
-                    prefs.set(f, i);
+                legacy::Widget::Processors => {
+                    for metric in old.preferences.columns() {
+                        for component in [0, 1] {
+                            add(
+                                Widget::Hardware,
+                                component,
+                                match metric {
+                                    Metric::Load => 0,
+                                    Metric::Temperature => 1,
+                                    Metric::Clock => 2,
+                                },
+                                source,
+                            )
+                        }
+                    }
                 }
-                continue;
-            }
-            let [key, side, enabled] = fields.as_slice() else {
-                continue;
-            };
-            let right = match *side {
-                "right" => true,
-                "left" => false,
-                _ => continue,
-            };
-            let enabled = match *enabled {
-                "on" => true,
-                "off" => false,
-                _ => continue,
-            };
-            if matches!(*key, "temperatures" | "load") {
-                legacy.push((
-                    *key,
-                    entries.len(),
-                    Entry {
-                        widget: Processors,
-                        right,
-                        enabled,
-                    },
-                ));
-                continue;
-            }
-            let Some(widget) = Widget::ALL.into_iter().find(|w| w.key() == *key) else {
-                continue;
-            };
-            if entries.iter().any(|e: &Entry| e.widget == widget) {
-                continue;
-            }
-            entries.push(Entry {
-                widget,
-                right,
-                enabled,
-            });
-        }
-        if !entries.iter().any(|e| e.widget == Processors)
-            && let Some(&(_, index, entry)) =
-                legacy.iter().find(|(_, _, e)| e.enabled).or(legacy.first())
-        {
-            // Keep the first visible legacy tile's position and combine its displayed metrics.
-            let active = |name| {
-                legacy
-                    .iter()
-                    .any(|(key, _, e)| *key == name && (e.enabled || !entry.enabled))
-            };
-            prefs.set(Field::ShowTemperature, active("temperatures") as usize);
-            prefs.set(
-                Field::ShowLoad,
-                (active("load") && legacy_ghz.contains(&false)) as usize,
-            );
-            prefs.set(
-                Field::ShowClock,
-                (active("load") && legacy_ghz.contains(&true)) as usize,
-            );
-            prefs.set(
-                Field::ProcessorClick,
-                ((active("temperatures") && legacy_taskmgr[0])
-                    || (active("load") && legacy_taskmgr[1])) as usize,
-            );
-            entries.insert(index, entry);
-        }
-        for e in Self::default().entries {
-            if !entries.iter().any(|x| x.widget == e.widget) {
-                entries.push(e)
+                legacy::Widget::Memory => {
+                    for (component, field) in [(2, Field::RamDisplay), (3, Field::VramDisplay)] {
+                        add(
+                            Widget::Hardware,
+                            component,
+                            match old.preferences.key(field) {
+                                "gb" => 3,
+                                "used-gb" => 2,
+                                _ => 0,
+                            },
+                            source,
+                        )
+                    }
+                }
             }
         }
-        entries.sort_by_key(|e| e.right);
         Self {
             entries,
-            network,
-            preferences: prefs,
+            panels: Panel::defaults(),
+            selections: BTreeMap::new(),
         }
+    }
+    fn decode(text: &str) -> Self {
+        let mut lines = text.lines();
+        if lines.next() != Some("layout 2") {
+            return Self::migrate(text);
+        }
+        let mut entries = Vec::new();
+        let mut selections = BTreeMap::new();
+        let mut panels = Panel::defaults();
+        let mut strips = Vec::new();
+        let mut empty_panels = false;
+        let mut names = BTreeMap::<usize, String>::new();
+        for line in lines {
+            if line == "panels-empty" {
+                empty_panels = true;
+                continue;
+            }
+            if let Some((id, json)) = line
+                .strip_prefix("panel-name ")
+                .and_then(|v| v.split_once(' '))
+            {
+                if let (Ok(id), Ok(name)) = (id.parse(), serde_json::from_str(json)) {
+                    names.insert(id, name);
+                }
+                continue;
+            }
+            if let Some(fields) = line.strip_prefix("strip ") {
+                let mut parts = fields.splitn(4, ' ');
+                if let (Some(id), Some(side @ ("left" | "right")), Some(align), Some(monitors)) = (
+                    parts.next().and_then(|v| v.parse().ok()),
+                    parts.next(),
+                    parts.next().and_then(Align::parse),
+                    parts
+                        .next()
+                        .and_then(|v| serde_json::from_str(v).ok())
+                        .as_ref()
+                        .and_then(Monitors::parse),
+                ) && !strips.iter().any(|p: &Panel| p.id == id)
+                {
+                    strips.push(Panel {
+                        name: None,
+                        id,
+                        right: side == "right",
+                        align,
+                        monitors,
+                    });
+                }
+                continue;
+            }
+            if let Some(fields) = line.strip_prefix("panel ") {
+                let mut parts = fields.split_whitespace();
+                if let (
+                    Some(side @ ("left" | "right")),
+                    Some(scope @ ("primary" | "all")),
+                    Some(align),
+                ) = (
+                    parts.next(),
+                    parts.next(),
+                    parts.next().and_then(Align::parse),
+                ) {
+                    let p = &mut panels[usize::from(side == "right")];
+                    p.align = align;
+                    p.monitors = if scope == "all" {
+                        Monitors::All
+                    } else {
+                        Monitors::Primary
+                    };
+                }
+                continue;
+            }
+            if let Some((id, json)) = line
+                .strip_prefix("selection ")
+                .and_then(|v| v.split_once(' '))
+            {
+                if let (Ok(id), Ok(ids)) = (id.parse::<u64>(), serde_json::from_str(json)) {
+                    selections.insert(id, ids);
+                }
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let (Some(id), Some(widget), Some(side), Some(visible)) = (
+                parts.next().and_then(|v| v.parse::<u64>().ok()),
+                parts.next().and_then(Widget::parse),
+                parts.next(),
+                parts.next(),
+            ) else {
+                continue;
+            };
+            if id == 0
+                || entries.iter().any(|e: &Entry| e.id == id)
+                || !(matches!(side, "left" | "right")
+                    || side
+                        .strip_prefix("p")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .is_some())
+                || !matches!(visible, "on" | "off")
+            {
+                continue;
+            }
+            let mut saved_slot = None;
+            let mut e = Entry {
+                slot: Slot::Full,
+                id,
+                widget,
+                panel: side
+                    .strip_prefix("p")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(usize::from(side == "right")),
+                enabled: visible == "on",
+                prefs: Preferences::default(),
+                disk: None,
+                source: NetworkSource::DEFAULTS[1],
+            };
+            for option in parts {
+                let Some((key, value)) = option.split_once('=') else {
+                    continue;
+                };
+                if key == "slot" {
+                    saved_slot = Slot::parse(value)
+                } else if key == "disk" {
+                    e.disk = value.parse().ok()
+                } else if key == "source" {
+                    if let Some(source) = NetworkSource::parse(value) {
+                        e.source = source
+                    }
+                } else if let Some(f) = Field::ALL.into_iter().find(|f| f.key() == key)
+                    && let Some(i) = f.choices().iter().position(|v| v.0 == value)
+                {
+                    e.prefs.set(f, i)
+                }
+            }
+            let previous = entries.last();
+            let slot = match saved_slot {
+                _ if e.widget.full_height_only() => Slot::Full,
+                Some(Slot::Joined)
+                    if !previous.is_some_and(|p| p.panel == e.panel && p.slot == Slot::Upper) =>
+                {
+                    Slot::Lower
+                }
+                Some(slot) => slot,
+                None => e.default_slot(previous),
+            };
+            e.set_slot(slot);
+            entries.push(e);
+        }
+        if empty_panels || !strips.is_empty() {
+            panels = strips;
+        }
+        for p in &mut panels {
+            p.name = names.remove(&p.id);
+        }
+        entries.retain(|e| panels.iter().any(|p| p.id == e.panel));
+        entries.sort_by_key(|e| e.panel);
+        selections.retain(|id, _| {
+            entries
+                .iter()
+                .any(|e| e.id == *id && e.widget == Widget::Batteries)
+        });
+        Self {
+            entries,
+            panels,
+            selections,
+        }
+    }
+    fn encode(&self) -> String {
+        use std::fmt::Write;
+        let mut text = String::from("layout 2\n");
+        if self.panels.is_empty() {
+            text.push_str("panels-empty\n");
+        }
+        for p in &self.panels {
+            if let Some(name) = &p.name {
+                writeln!(
+                    text,
+                    "panel-name {} {}",
+                    p.id,
+                    serde_json::to_string(name).unwrap()
+                )
+                .unwrap();
+            }
+            writeln!(
+                text,
+                "strip {} {} {} {}",
+                p.id,
+                if p.right { "right" } else { "left" },
+                p.align.key(),
+                p.monitors.json()
+            )
+            .unwrap();
+        }
+        for e in &self.entries {
+            write!(
+                text,
+                "{} {} {} {}",
+                e.id,
+                e.widget.key(),
+                match e.panel {
+                    0 => "left".into(),
+                    1 => "right".into(),
+                    n => format!("p{n}"),
+                },
+                if e.enabled { "on" } else { "off" }
+            )
+            .unwrap();
+            write!(text, " slot={}", e.slot.key()).unwrap();
+            for f in e.fields() {
+                write!(text, " {}={}", f.key(), e.prefs.key(f)).unwrap();
+            }
+            if e.widget == Widget::Network {
+                write!(text, " source={}", e.source.key()).unwrap();
+            }
+            if let Some(id) = e.disk {
+                write!(text, " disk={id}").unwrap();
+            }
+            text.push('\n');
+        }
+        for (id, ids) in &self.selections {
+            writeln!(
+                text,
+                "selection {id} {}",
+                serde_json::to_string(ids).unwrap()
+            )
+            .unwrap();
+        }
+        text
     }
     pub fn load() -> Self {
         Self::path()
@@ -345,148 +902,454 @@ impl Settings {
         let path = Self::path()?;
         fs::create_dir_all(path.parent().unwrap())?;
         let temp = path.with_extension("tmp");
-        let mut text = self
-            .entries
-            .iter()
-            .map(|e| {
-                format!(
-                    "{} {} {}\n",
-                    e.widget.key(),
-                    if e.right { "right" } else { "left" },
-                    if e.enabled { "on" } else { "off" }
-                )
-            })
-            .collect::<String>();
-        for f in Field::ALL {
-            text.push_str(&format!("option {} {}\n", f.key(), self.preferences.key(f)));
-        }
-        for (key, source) in ROW_KEYS.into_iter().zip(self.network) {
-            text.push_str(&format!("option {key} {}\n", source.key()));
-        }
-        fs::write(&temp, text)?;
+        fs::write(&temp, self.encode())?;
         fs::rename(temp, path)
     }
-    pub fn move_before(&mut self, widget: Widget, right: bool, before: Option<Widget>) {
-        if before == Some(widget) {
-            return;
+    pub fn remove(&mut self, index: usize) -> Entry {
+        let e = self.entries.remove(index);
+        if e.slot == Slot::Upper
+            && let Some(lower) = self.entries.get_mut(index)
+            && lower.slot == Slot::Joined
+        {
+            lower.slot = Slot::Lower;
         }
-        let Some(from) = self.entries.iter().position(|e| e.widget == widget) else {
-            return;
-        };
-        let mut entry = self.entries.remove(from);
-        entry.right = right;
-        let idx = self
+        e
+    }
+
+    /// Insert a column before an anchor, or share a column with a specific other widget.
+    pub fn place(
+        &mut self,
+        id: u64,
+        panel: usize,
+        slot: Slot,
+        before: Option<u64>,
+        partner: Option<u64>,
+    ) -> Option<()> {
+        self.panels.iter().find(|p| p.id == panel)?;
+        let from = self.entries.iter().position(|e| e.id == id)?;
+        if slot == Slot::Joined
+            || self.entries[from].widget.full_height_only() && slot != Slot::Full
+        {
+            return None;
+        }
+        let anchor = partner.or(before);
+        if anchor == Some(id) || before.is_some() && partner.is_some() {
+            return None;
+        }
+        if let Some(key) = anchor {
+            let i = self
+                .entries
+                .iter()
+                .position(|e| e.id == key && e.panel == panel)?;
+            let target = self.entries[i];
+            if partner.is_some() {
+                let upper_busy = target.slot == Slot::Joined && self.entries[i - 1].id != id;
+                let lower_busy = target.slot == Slot::Upper
+                    && self
+                        .entries
+                        .get(i + 1)
+                        .is_some_and(|e| e.slot == Slot::Joined && e.id != id);
+                if target.widget.full_height_only()
+                    || slot == Slot::Full
+                    || upper_busy
+                    || lower_busy
+                {
+                    return None;
+                }
+            }
+        }
+        let mut moving = self.remove(from);
+        moving.panel = panel;
+        moving.set_slot(slot);
+        let mut at = self
             .entries
             .iter()
-            .position(|e| e.right == right && Some(e.widget) == before)
-            .unwrap_or_else(|| self.entries.partition_point(|e| !e.right || right));
-        self.entries.insert(idx, entry);
+            .position(|e| Some(e.id) == anchor)
+            .unwrap_or_else(|| self.entries.partition_point(|e| e.panel <= panel));
+        if partner.is_some() {
+            if slot == Slot::Upper {
+                self.entries[at].set_slot(Slot::Joined);
+            } else {
+                self.entries[at].set_slot(Slot::Upper);
+                moving.set_slot(Slot::Joined);
+                at += 1;
+            }
+        } else if self.entries.get(at).is_some_and(|e| e.slot == Slot::Joined) {
+            at -= 1
+        }
+        self.entries.insert(at, moving);
+        Some(())
     }
-    pub fn tiles(&self, widths: &[i32]) -> [Vec<(Tile, i32)>; 2] {
-        let mut zones = [Vec::new(), Vec::new()];
-        for e in self.entries.iter().filter(|e| e.enabled) {
-            let row = &mut zones[e.right as usize];
-            if e.widget == Batteries {
-                row.extend(
-                    widths
-                        .iter()
-                        .skip(Batteries as usize)
-                        .enumerate()
-                        .map(|(i, &w)| (Tile::Device(i), w)),
-                );
-            } else if let Some(&w) = widths.get(e.widget as usize).filter(|&&w| w > 0) {
-                row.push((Tile::Widget(e.widget), w));
+    /// Reorder panels on the edited monitor, retaining other panels in their slots.
+    pub fn apply_map_order(&mut self, order: &[i64]) -> Option<u32> {
+        let start = order.iter().position(|&id| id == -1)?;
+        let mut reordered = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (index, &id) in order.iter().enumerate() {
+            if index == start {
+                continue;
+            }
+            let id = usize::try_from(id).ok()?;
+            if !seen.insert(id) {
+                return None;
+            }
+            let mut panel = self.panels.iter().find(|p| p.id == id)?.clone();
+            panel.right = index > start;
+            reordered.push(panel);
+        }
+        let targets = self.panels.iter_mut().filter(|p| seen.contains(&p.id));
+        for (target, panel) in targets.zip(reordered) {
+            *target = panel;
+        }
+        Some(u32::from(start != 0))
+    }
+    pub fn shows_device(&self, device: &str, legacy_visible: bool) -> bool {
+        self.entries.iter().any(|e| {
+            e.enabled
+                && e.widget == Widget::Batteries
+                && self
+                    .selections
+                    .get(&e.id)
+                    .map_or(legacy_visible, |ids| ids.contains(device))
+        })
+    }
+    pub fn battery(&self) -> Preferences {
+        self.entries
+            .iter()
+            .find(|e| e.widget == Widget::Batteries)
+            .map(|e| e.prefs)
+            .unwrap_or_default()
+    }
+    pub fn weather_interval(&self, provider: &str) -> Option<u64> {
+        self.entries
+            .iter()
+            .filter(|e| e.widget == Widget::Weather && e.enabled && e.prefs.weather().0 == provider)
+            .map(|e| e.prefs.weather().1)
+            .min()
+    }
+    pub fn tiles(&self, widths: &[i32], groups: &[Vec<(Tile, i32)>]) -> Vec<Vec<(Tile, i32)>> {
+        let mut zones = vec![Vec::new(); self.panels.len()];
+        for (i, e) in self.entries.iter().enumerate().filter(|(_, e)| e.enabled) {
+            let zone = &mut zones[self.panels.iter().position(|p| p.id == e.panel).unwrap()];
+            if e.widget == Widget::Batteries {
+                zone.extend_from_slice(&groups[i]);
+            } else if let Some(&w) = widths.get(i) {
+                zone.push((
+                    if e.widget == Widget::Spacer {
+                        Tile::Spacer
+                    } else if e.compact() {
+                        Tile::Compact(
+                            i,
+                            if e.slot == Slot::Joined && !self.entries[i - 1].enabled {
+                                Slot::Lower
+                            } else {
+                                e.slot
+                            },
+                        )
+                    } else {
+                        Tile::Widget(i)
+                    },
+                    w,
+                ))
             }
         }
         zones
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn processor_upgrade_keeps_visible_position_and_selected_metrics() {
-        let s = Settings::decode(
-            "temperatures left off\nmemory right on\nload right on\noption gpu-display ghz\noption load-click taskmgr",
+    fn spacers_remain_full_height_when_moved_and_reloaded() {
+        let mut s = Settings::decode(
+            "layout 2\n1 network left on slot=upper\n2 network left on slot=joined",
         );
+        let gap = s.add("spacer", None, 0).unwrap();
+        let other = s.add("spacer", None, 0).unwrap();
+        assert_eq!(s.place(gap, 0, Slot::Upper, None, Some(2)), None);
+        assert_eq!(s.place(1, 0, Slot::Lower, None, Some(gap)), None);
+        s.place(gap, 0, Slot::Full, Some(2), None).unwrap();
         assert_eq!(
-            s.entries.iter().filter(|e| e.widget == Processors).count(),
-            1
+            s.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [gap, 1, 2, other]
         );
-        let right: Vec<_> = s
-            .entries
-            .iter()
-            .filter(|e| e.right)
-            .map(|e| e.widget)
-            .collect();
-        assert_eq!(&right[..2], &[Memory, Processors]);
+        assert_eq!(Settings::decode(&s.encode()), s);
         assert_eq!(
-            s.preferences.columns().collect::<Vec<_>>(),
-            [Metric::Load, Metric::Clock]
+            Settings::decode("layout 2\n1 spacer left on slot=lower").entries[0].slot,
+            Slot::Full
         );
-        assert_eq!(s.preferences.key(Field::ProcessorClick), "taskmgr");
-        let s = Settings::decode(
-            "processors right on\noption show-temperature off\noption show-load off\noption show-clock off",
-        );
-        assert_eq!(s.preferences.columns().count(), 0);
-        assert!(s.tiles(&[40, 40, 0, 40])[1].is_empty());
-    }
-    #[test]
-    fn network_rows_restore_independent_sources() {
-        let pinned = "vpn-00000000000000000000000000000001";
-        let s = Settings::decode(&format!(
-            "option network-top wifi\noption network-bottom {pinned}"
-        ));
-        assert_eq!(s.network.map(|source| source.key()), ["wifi", pinned]);
+        s.entries[0].enabled = false;
         assert_eq!(
-            Settings::decode("option network-bottom invalid").network,
-            NetworkSource::DEFAULTS
+            s.tiles(&[8, 24, 28, 8], &[])[0],
+            [
+                (Tile::Compact(1, Slot::Upper), 24),
+                (Tile::Compact(2, Slot::Joined), 28),
+                (Tile::Spacer, 8)
+            ]
         );
-    }
-    #[test]
-    fn weather_click_is_independent_of_the_provider() {
-        let old = Settings::decode("option provider open-meteo");
-        assert_eq!(old.preferences.key(Field::WeatherClick), "yandex");
-        let off = Settings::decode("option provider open-meteo\noption weather-click none");
-        assert_eq!(off.preferences.key(Field::WeatherClick), "none");
-        assert_eq!(old.preferences.weather(), off.preferences.weather());
     }
 
     #[test]
-    fn saved_options_leave_existing_layout_and_unrelated_click_actions_intact() {
-        let s = Settings::decode(
-            "memory right off\noption memory-click taskmgr\noption provider open-meteo\noption interval 30\noption network-click invalid\noption battery-display icons",
+    fn panel_copy_preserves_layout_and_has_independent_widgets_and_devices() {
+        let mut s = Settings::decode(
+            "layout 2\npanel left all center\n1 network left off slot=upper source=ethernet\n2 network left on slot=joined source=vpn\n3 batteries left on\n4 batteries right on\n5 batteries left on\nselection 5 [\"phone\"]",
         );
-        assert_eq!(s.preferences.weather(), ("open-meteo", 30));
-        assert_eq!(s.preferences.key(Field::MemoryClick), "taskmgr");
-        assert_eq!(s.preferences.key(Field::ProcessorClick), "none");
-        assert_eq!(s.preferences.key(Field::NetworkClick), "speedtest");
-        assert!(!s.preferences.percentages());
-        assert!(
+        let original = s.clone();
+        let devices = BTreeSet::from(["mouse".to_owned()]);
+        s.clone_panel(0, &devices).unwrap();
+        assert_eq!(s.panels.iter().map(|p| p.id).collect::<Vec<_>>(), [0, 2, 1]);
+        let mut expected = original.panels[0].clone();
+        expected.name = Some("Левая панель (копия)".into());
+        expected.id = 2;
+        assert_eq!(s.panels[1], expected);
+        for (i, entry) in original.entries.iter().filter(|e| e.panel == 0).enumerate() {
+            let copy = Entry {
+                id: 6 + i as u64,
+                panel: 2,
+                ..*entry
+            };
+            assert_eq!(s.entries[original.entries.len() + i], copy);
+        }
+        assert_eq!(s.selections[&8], devices);
+        assert_eq!(s.selections[&9], s.selections[&5]);
+        assert_eq!(Settings::decode(&s.encode()), s);
+        s.selections.get_mut(&9).unwrap().clear();
+        s.remove_panel(2).unwrap();
+        assert_eq!(s, original);
+        s.remove_panel(0).unwrap();
+        s.remove_panel(1).unwrap();
+        assert!(s.panels.is_empty() && s.entries.is_empty() && s.selections.is_empty());
+        assert_eq!(Settings::decode(&s.encode()), s);
+    }
+
+    #[test]
+    fn dropping_the_last_panel_after_start_left_aligns_windows() {
+        let mut settings = Settings::decode("layout 2\n1 weather left on\n2 batteries right on");
+        settings.panels.push(Panel::new(2, false));
+        assert_eq!(settings.apply_map_order(&[-1, 1, 0]), Some(0));
+        assert!(settings.panels[0].right && settings.panels[1].right);
+        assert!(!settings.panels[2].right);
+        assert_eq!(settings.apply_map_order(&[0, -1, 1]), Some(1));
+        assert!(!settings.panels[0].right);
+        assert_eq!(Settings::decode(&settings.encode()), settings);
+        let before = settings.clone();
+        assert_eq!(settings.apply_map_order(&[1, -1, 1]), None);
+        assert_eq!(before, settings);
+    }
+    #[test]
+    fn independent_panel_options_survive_reload() {
+        let mut s = Settings::decode("layout 2\n1 weather left on");
+        assert_eq!(s.panels, Panel::defaults());
+        s.panels[0] = Panel {
+            name: Some("Погода и сеть".into()),
+            id: 0,
+            right: false,
+            monitors: Monitors::All,
+            align: Align::Evenly,
+        };
+        s.panels[1].align = Align::Between;
+        assert_eq!(Settings::decode(&s.encode()), s);
+    }
+    #[test]
+    fn old_panel_scopes_and_custom_display_groups_round_trip() {
+        let mut s = Settings::decode(
+            "layout 2\npanel left all center\npanel right primary right\n1 weather left on\n2 batteries right on",
+        );
+        assert!(s.panels[0].monitors.shows("unplugged", false));
+        let mut panel = Panel::new(2, false);
+        panel.monitors = Monitors::Selected(["monitor-b".to_owned()].into());
+        assert!(!panel.monitors.shows("monitor-a", true));
+        s.panels.insert(0, panel);
+        s.place(1, 2, Slot::Full, None, None).unwrap();
+        s.add("network", None, 2).unwrap();
+        assert_eq!(Settings::decode(&s.encode()), s);
+    }
+    #[test]
+    fn library_pairs_are_complete_at_creation_and_survive_a_round_trip() {
+        let mut s = Settings::decode("layout 2\n");
+        for &(component, _) in Field::Component.choices() {
+            assert!(s.add(component, None, 0).is_none());
+            assert!(s.add(component, Some("unknown"), 1).is_none());
+            for (_, (reading, _)) in Entry::library_readings(component) {
+                s.add(component, Some(reading), 1).unwrap();
+                let restored = Settings::decode(&s.encode());
+                let e = restored.entries.last().unwrap();
+                assert!(e.panel == 1);
+                assert_eq!(
+                    (e.prefs.key(Field::Component), e.prefs.key(Field::Reading)),
+                    (component, reading)
+                );
+                assert!(
+                    e.editable_fields()
+                        .all(|f| !matches!(f, Field::Component | Field::Reading))
+                );
+            }
+        }
+        assert_eq!(s.entries.len(), 22);
+        for component in ["ram", "vram"] {
+            assert!(s.add(component, Some("temperature"), 0).is_none());
+            let saved = Settings::decode(&format!(
+                "layout 2\n1 hardware left on component={component} reading=temperature"
+            ));
+            let restored = Settings::decode(&saved.encode());
+            assert_eq!(restored.entries[0].prefs.key(Field::Reading), "temperature");
+            assert!(restored.entries[0].label().ends_with("Температура"));
+        }
+        assert!(s.add("hardware", None, 1).is_none());
+        assert!(s.add("weather", Some("temperature"), 0).is_none());
+    }
+
+    #[test]
+    fn migrate_saved_layout_and_reload_each_selected_reading() {
+        let old = "weather left on\nnetwork left on\nprocessors left on\nmemory left on\nbatteries right on\noption interval 15\noption provider yandex\noption network-click taskmgr\noption processor-click taskmgr\noption memory-click taskmgr\noption battery-display level\noption show-temperature on\noption show-load on\noption show-clock off\noption ram-display used-gb\noption vram-display percent\noption network-top ethernet\noption network-bottom vpn";
+        let initial = Settings::decode(old);
+        let s = Settings::decode(&initial.encode());
+        assert_eq!(initial.encode(), s.encode());
+        assert_eq!(s.entries.len(), 10);
+        assert_eq!(s.entries[0].prefs.weather(), ("yandex", 15));
+        assert_eq!(s.entries[1].source.key(), "ethernet");
+        assert_eq!(s.entries[2].source.key(), "vpn");
+        assert_eq!(s.entries[1].prefs.key(Field::NetworkClick), "taskmgr");
+        let hardware: Vec<_> = s
+            .entries
+            .iter()
+            .filter(|e| e.widget == Widget::Hardware)
+            .map(|e| (e.prefs.key(Field::Component), e.prefs.key(Field::Reading)))
+            .collect();
+        assert_eq!(
+            hardware,
+            [
+                ("cpu", "percent"),
+                ("gpu", "percent"),
+                ("cpu", "temperature"),
+                ("gpu", "temperature"),
+                ("ram", "current"),
+                ("vram", "percent")
+            ]
+        );
+        assert_eq!(s.entries[3].prefs.key(Field::ProcessorClick), "taskmgr");
+        assert_eq!(s.entries[7].prefs.key(Field::MemoryClick), "taskmgr");
+        assert!(s.entries[9].panel == 1);
+        assert_eq!(s.battery().key(Field::BatteryDisplay), "level");
+    }
+    #[test]
+    fn instances_move_and_change_independently_and_empty_zones_survive_reload() {
+        let mut s = Settings::decode("layout 2\n");
+        assert!(s.entries.is_empty());
+        let a = s.add("network", None, 1).unwrap();
+        let b = s.add("network", None, 1).unwrap();
+        let battery = s.add("batteries", None, 0).unwrap();
+        let second = s.add("batteries", None, 1).unwrap();
+        assert_eq!(
             s.entries
                 .iter()
-                .any(|e| e.widget == Memory && e.right && !e.enabled)
+                .find(|e| e.id == battery)
+                .unwrap()
+                .prefs
+                .key(Field::BatteryClick),
+            "bluetooth"
+        );
+        s.entries
+            .iter_mut()
+            .find(|e| e.id == second)
+            .unwrap()
+            .prefs
+            .set(Field::BatteryClick, 1);
+        s.selections
+            .get_mut(&second)
+            .unwrap()
+            .insert("test device".into());
+        assert_eq!(Settings::decode(&s.encode()), s);
+        s.entries.pop();
+        s.selections.remove(&second);
+        s.place(b, 1, Slot::Full, Some(a), None).unwrap();
+        s.entries[1].source = NetworkSource::parse("vpn-00000000000000000000000000000001").unwrap();
+        s.entries[1].prefs.set(Field::Icon, 0);
+        s.entries[1].prefs.set(Field::NetworkRows, 1);
+        s.entries[2].enabled = false;
+        s.place(battery, 1, Slot::Full, Some(b), None).unwrap();
+        let s = Settings::decode(&s.encode());
+        assert_eq!(
+            s.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [battery, b, a]
+        );
+        assert_eq!(s.entries[2].prefs.key(Field::Icon), "on");
+        assert_eq!(
+            s.entries[1].source.key(),
+            "vpn-00000000000000000000000000000001"
+        );
+        assert_eq!(
+            s.tiles(
+                &[0, 85, 40],
+                &[
+                    vec![(Tile::Device(0, None), 25), (Tile::Device(1, None), 30)],
+                    vec![],
+                    vec![]
+                ]
+            ),
+            [
+                vec![],
+                vec![
+                    (Tile::Device(0, None), 25),
+                    (Tile::Device(1, None), 30),
+                    (Tile::Widget(1), 85)
+                ]
+            ]
         );
     }
     #[test]
-    fn battery_moves_as_a_group_and_disabled_widgets_keep_their_slot() {
-        let mut s = Settings::decode("network right off\nweather left on\n");
-        s.move_before(Batteries, false, Some(Weather));
-        let [left, right] = s.tiles(&[70, 80, 40, 90, 35, 55]);
+    fn visual_slots_survive_splitting_hiding_moving_and_removing_a_partner() {
+        let mut s = Settings::decode(
+            "layout 2\n1 weather left on weather-rows=two\n2 hardware left on size=small\n3 network left on network-rows=compact\n4 batteries right on",
+        );
         assert_eq!(
-            &left[..3],
-            &[
-                (Tile::Device(0), 35),
-                (Tile::Device(1), 55),
-                (Tile::Widget(Weather), 70)
+            s.entries.iter().map(|e| e.slot).collect::<Vec<_>>(),
+            [Slot::Full, Slot::Upper, Slot::Joined, Slot::Full]
+        );
+        s.place(2, 0, Slot::Lower, None, Some(1)).unwrap();
+        assert_eq!(
+            s.entries.iter().map(|e| e.slot).collect::<Vec<_>>(),
+            [Slot::Upper, Slot::Joined, Slot::Lower, Slot::Full]
+        );
+        s.entries[0].enabled = false;
+        assert_eq!(
+            s.tiles(&[40, 50, 60, 0], &[vec![], vec![], vec![], vec![]])[0],
+            [
+                (Tile::Compact(1, Slot::Lower), 50),
+                (Tile::Compact(2, Slot::Lower), 60)
             ]
         );
-        assert!(right.is_empty());
-        s.entries
-            .iter_mut()
-            .find(|e| e.widget == Network)
-            .unwrap()
-            .enabled = true;
-        assert_eq!(s.tiles(&[70, 80, 40, 90])[1], [(Tile::Widget(Network), 80)]);
+        s = Settings::decode(&s.encode());
+        assert_eq!(s.entries[0].prefs.key(Field::WeatherRows), "two");
+        assert_eq!(s.place(4, 0, Slot::Upper, None, Some(3)), None);
+        s.place(3, 1, Slot::Full, Some(4), None).unwrap();
+        assert_eq!(s.entries[2].prefs.key(Field::NetworkRows), "full");
+        s.remove(0);
+        let restored = Settings::decode(&s.encode());
+        assert_eq!(restored.entries[0].slot, Slot::Lower);
+        assert!(restored.entries[1].panel == 1);
+    }
+
+    #[test]
+    fn older_hidden_groups_and_battery_modes_survive_migration() {
+        let s = Settings::decode(
+            "temperatures left off\nmemory right off\nload right on\noption gpu-display ghz\noption load-click taskmgr\noption battery-display level-below\noption battery-two-rows on\noption provider open-meteo\noption weather-click none",
+        );
+        let right: Vec<_> = s.entries.iter().filter(|e| e.panel == 1).collect();
+        assert!(right[..2].iter().all(|e| !e.enabled));
+        assert_eq!(right[4].prefs.key(Field::Reading), "current");
+        assert_eq!(right[4].prefs.key(Field::ProcessorClick), "taskmgr");
+        let weather = s
+            .entries
+            .iter()
+            .find(|e| e.widget == Widget::Weather)
+            .unwrap();
+        assert_eq!(weather.prefs.weather(), ("open-meteo", 15));
+        assert_eq!(weather.prefs.key(Field::WeatherClick), "none");
+        let mut prefs = Settings::decode(&s.encode()).battery();
+        assert!(prefs.charge_below() && !prefs.battery_two_rows());
+        prefs.set(Field::BatteryDisplay, 2);
+        assert!(prefs.battery_two_rows());
     }
 }
