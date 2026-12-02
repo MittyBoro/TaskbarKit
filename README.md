@@ -6,9 +6,11 @@
 
 TaskbarKit puts weather, network speeds, CPU and GPU readings, memory, disk usage and wireless device batteries on the Windows 11 taskbar. Use the widget editor to arrange panels on either side of Start and choose which displays show them.
 
-![Taskbar showing weather, two network adapters, CPU and GPU readings, and memory usage](docs/images/taskbar.png)
+TaskbarKit was developed with AI using OpenAI Codex.
 
-![Weather and battery levels for a phone, headphones, mouse and keyboard](docs/images/weather-and-charge.png)
+![Taskbar showing weather, two network adapters, CPU and GPU readings, and memory usage](docs/images/taskbar-en.png)
+
+![Weather and battery levels for a phone, headphones, mouse and keyboard](docs/images/weather-and-charge-en.png)
 
 ## Quick start
 
@@ -18,7 +20,7 @@ TaskbarKit puts weather, network speeds, CPU and GPU readings, memory, disk usag
 
 Right-click the tray icon to open the widget editor, refresh readings or exit.
 
-![TaskbarKit tray menu in Russian with commands for the editor, refresh and exit](docs/images/tray-menu.png)
+![TaskbarKit tray menu in English with commands for the editor, refresh and exit](docs/images/tray-menu-en.png)
 
 ## Language
 
