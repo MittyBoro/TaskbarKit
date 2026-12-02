@@ -1,0 +1,196 @@
+use crate::widgets::{Tile, Widget};
+use crate::{
+    devices::Device,
+    paint,
+    taskbar::{Layout, dip},
+};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::{
+        Dwm::*,
+        Gdi::{COLOR_INFOBK, COLOR_INFOTEXT, GetSysColor, InvalidateRect},
+    },
+    UI::{
+        Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+        Controls::*,
+        WindowsAndMessaging::*,
+    },
+};
+use windows_sys::core::w;
+
+pub struct Tooltips {
+    window: HWND,
+    owner: HWND,
+    labels: Vec<Vec<u16>>,
+}
+impl Drop for Tooltips {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.window);
+        }
+    }
+}
+
+impl Tooltips {
+    pub fn new(owner: HWND) -> Self {
+        unsafe {
+            InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_WIN95_CLASSES,
+            });
+            let window = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                TOOLTIPS_CLASSW,
+                null(),
+                WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                0,
+                0,
+                0,
+                0,
+                owner,
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            let tips = Self {
+                window,
+                owner,
+                labels: Vec::new(),
+            };
+            if !window.is_null() {
+                // A visually styled common control ignores the tooltip color messages.
+                SetWindowTheme(window, w!(""), w!(""));
+                let corners = DWMWCP_ROUNDSMALL;
+                DwmSetWindowAttribute(
+                    window,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    (&corners as *const i32).cast(),
+                    size_of_val(&corners) as u32,
+                );
+                tips.apply_theme(paint::light_theme());
+            }
+            tips
+        }
+    }
+
+    pub fn apply_theme(&self, light: bool) {
+        if self.window.is_null() {
+            return;
+        }
+        unsafe {
+            let mut contrast = HIGHCONTRASTW {
+                cbSize: size_of::<HIGHCONTRASTW>() as u32,
+                ..Default::default()
+            };
+            let high_contrast = SystemParametersInfoW(
+                SPI_GETHIGHCONTRAST,
+                contrast.cbSize,
+                (&mut contrast as *mut HIGHCONTRASTW).cast(),
+                0,
+            ) != 0
+                && contrast.dwFlags & HCF_HIGHCONTRASTON != 0;
+            let (background, text, border) = if high_contrast {
+                (
+                    GetSysColor(COLOR_INFOBK),
+                    GetSysColor(COLOR_INFOTEXT),
+                    DWMWA_COLOR_DEFAULT,
+                )
+            } else if light {
+                (0xf9f9f9, 0x191919, 0xd5d5d5)
+            } else {
+                (0x2c2c2c, 0xffffff, 0x404040)
+            };
+            SendMessageW(self.window, TTM_SETTIPBKCOLOR, background as usize, 0);
+            SendMessageW(self.window, TTM_SETTIPTEXTCOLOR, text as usize, 0);
+            DwmSetWindowAttribute(
+                self.window,
+                DWMWA_BORDER_COLOR as u32,
+                (&border as *const u32).cast(),
+                size_of_val(&border) as u32,
+            );
+            InvalidateRect(self.window, null(), 1);
+        }
+    }
+
+    pub fn enable(&self, enabled: bool) {
+        unsafe {
+            SendMessageW(self.window, TTM_ACTIVATE, enabled as usize, 0);
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        layout: Option<&Layout>,
+        devices: &[Device],
+        weather_tip: &str,
+        network_tip: &str,
+    ) {
+        if self.window.is_null() {
+            return;
+        }
+        let mut tool = TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            hwnd: self.owner,
+            uFlags: TTF_SUBCLASS | TTF_TRANSPARENT,
+            ..Default::default()
+        };
+        unsafe {
+            for id in 1..=self.labels.len() {
+                tool.uId = id;
+                SendMessageW(self.window, TTM_DELTOOLW, 0, &tool as *const _ as isize);
+            }
+            self.labels.clear();
+            if let Some(layout) = layout {
+                let margin = RECT {
+                    left: dip(7, layout.dpi),
+                    right: dip(7, layout.dpi),
+                    top: dip(4, layout.dpi),
+                    bottom: dip(4, layout.dpi),
+                };
+                SendMessageW(
+                    self.window,
+                    TTM_SETMARGIN,
+                    0,
+                    (&margin as *const RECT) as isize,
+                );
+                SendMessageW(
+                    self.window,
+                    TTM_SETMAXTIPWIDTH,
+                    0,
+                    dip(320, layout.dpi) as isize,
+                );
+                for (i, cell) in layout.cells.iter().enumerate() {
+                    let text = match cell.tile {
+                        Tile::Widget(Widget::Weather) => weather_tip.to_owned(),
+                        Tile::Widget(Widget::Network) => network_tip.to_owned(),
+                        Tile::Widget(Widget::Processors) => {
+                            "Сверху — процессор, снизу — видеокарта NVIDIA.".into()
+                        }
+                        Tile::Widget(Widget::Memory) => {
+                            "Сверху — использование ОЗУ, снизу — использование видеопамяти NVIDIA."
+                                .into()
+                        }
+                        Tile::Widget(Widget::Batteries) => continue,
+                        Tile::Device(n) => {
+                            let Some(d) = devices.get(n) else { continue };
+                            format!(
+                                "{} · {}",
+                                d.name,
+                                d.level
+                                    .map(|v| format!("{v}%"))
+                                    .unwrap_or_else(|| "заряд неизвестен".into())
+                            )
+                        }
+                    };
+                    let mut label: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+                    tool.uId = i + 1;
+                    tool.rect = cell.rect();
+                    tool.lpszText = label.as_mut_ptr();
+                    SendMessageW(self.window, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
+                    self.labels.push(label);
+                }
+            }
+        }
+    }
+}

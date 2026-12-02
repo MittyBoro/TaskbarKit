@@ -1,0 +1,31 @@
+[package]
+name = "taskbarkit"
+version = "0.1.0"
+edition = "2024"
+description = "Индикаторы для панели задач Windows"
+
+[[bin]]
+name = "TaskbarKit"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
+windows-collections = "0.3"
+windows = { version = "0.62", features = [
+    "Networking_Connectivity", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
+    "Devices_Bluetooth", "Devices_Enumeration", "Foundation_Collections",
+    "Graphics_Imaging", "Storage_Streams", "Win32_UI_Accessibility",
+    "Win32_System_Com", "Win32_System_WinRT",
+] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties",
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader",
+    "Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security", "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Registry",
+    "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[profile.release]
+lto = "thin"
+strip = true
