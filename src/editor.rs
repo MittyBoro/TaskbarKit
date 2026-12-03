@@ -452,7 +452,7 @@ fn transfer(
     settings: &mut Settings,
     cmd: &Value,
     importing: bool,
-) -> io::Result<&'static str> {
+) -> io::Result<String> {
     use crate::language::pick;
     let path = cmd["value"]
         .as_str()
@@ -474,7 +474,7 @@ fn transfer(
                 .map_err(io::Error::other)?;
             result.recv().map_err(io::Error::other)??;
             *settings = next;
-            Ok(pick("Settings imported.", "Настройки импортированы."))
+            Ok(pick("Settings imported.", "Настройки импортированы.").into())
         })()
     } else {
         (|| {
@@ -483,8 +483,12 @@ fn transfer(
                 .send(Request::ExportOrder(reply))
                 .map_err(io::Error::other)?;
             let order = result.recv().map_err(io::Error::other)?;
-            backup::export(path, settings, &order)?;
-            Ok(pick("Settings exported.", "Настройки экспортированы."))
+            let saved = backup::export(path, settings, &order)?;
+            Ok(format!(
+                "{}\n{}",
+                pick("Settings exported.", "Настройки экспортированы."),
+                saved.display()
+            ))
         })()
     };
     result.map_err(|error: io::Error| {
@@ -593,7 +597,7 @@ fn communicate(child: &mut Child, requests: Sender<Request>) -> io::Result<()> {
             }
             Err(e) => Some(e.to_string()),
         };
-        send(&mut output, &state, edit, error, message)?;
+        send(&mut output, &state, edit, error, message.as_deref())?;
     }
     Ok(())
 }

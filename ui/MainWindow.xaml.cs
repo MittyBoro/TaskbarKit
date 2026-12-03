@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Windows.Storage.Pickers;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics;
@@ -117,7 +118,7 @@ public sealed partial class MainWindow : Window
         AddPanel.Content = Strings.Pick("Add panel", "Добавить панель");
         SettingsMenu.Content = Strings.Pick("Settings", "Настройки");
         ImportSettings.Text = Strings.Pick("Import JSON…", "Импортировать JSON…");
-        ExportSettings.Text = Strings.Pick("Export JSON…", "Экспортировать JSON…");
+        ExportSettings.Text = Strings.Pick("Export JSON", "Экспортировать JSON");
         Sensors.Content = Strings.Pick("Set up sensor access", "Настроить доступ к датчикам");
         Startup.Content = Strings.Pick("Start TaskbarKit when I sign in", "Запускать TaskbarKit при входе в Windows");
     }
@@ -187,44 +188,33 @@ public sealed partial class MainWindow : Window
             });
             if (closed) return;
 
-            if (importing)
+            if (!importing)
             {
-                var picker = new FileOpenPicker(AppWindow.Id)
-                {
-                    SuggestedFolder = folder,
-                    Title = Strings.Pick("Import settings", "Импорт настроек")
-                };
-                picker.FileTypeFilter.Add(".json");
-                var file = await picker.PickSingleFileAsync();
-                if (closed || file == null) return;
-                var dialog = new ContentDialog
-                {
-                    XamlRoot = Page.XamlRoot,
-                    Title = Strings.Pick("Import settings?", "Импортировать настройки?"),
-                    Content = Strings.Pick("The file will replace your layout, language, device settings, and weather city.",
-                        "Файл заменит раскладку, язык, настройки устройств и город для погоды."),
-                    PrimaryButtonText = Strings.Pick("Import", "Импортировать"),
-                    CloseButtonText = Strings.Pick("Cancel", "Отмена"),
-                    DefaultButton = ContentDialogButton.Close
-                };
-                if (await dialog.ShowAsync() == ContentDialogResult.Primary && !closed)
-                    Send(new Edit("import-settings", Value: file.Path));
+                string date = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                Send(new Edit("export-settings", Value: Path.Combine(folder, $"TaskbarKit-{date}.json")));
+                return;
             }
-            else
+
+            var picker = new FileOpenPicker(AppWindow.Id)
             {
-                var picker = new FileSavePicker(AppWindow.Id)
-                {
-                    SuggestedFolder = folder,
-                    SuggestedFileName = "TaskbarKit-settings",
-                    DefaultFileExtension = ".json",
-                    ShowOverwritePrompt = true,
-                    Title = Strings.Pick("Export settings", "Экспорт настроек")
-                };
-                // C#/WinRT's AOT generator needs the concrete list at this call site.
-                picker.FileTypeChoices.Add("JSON", new List<string> { ".json" });
-                var file = await picker.PickSaveFileAsync();
-                if (!closed && file != null) Send(new Edit("export-settings", Value: file.Path));
-            }
+                SuggestedFolder = folder,
+                Title = Strings.Pick("Import settings", "Импорт настроек")
+            };
+            picker.FileTypeFilter.Add(".json");
+            var file = await picker.PickSingleFileAsync();
+            if (closed || file == null) return;
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Page.XamlRoot,
+                Title = Strings.Pick("Import settings?", "Импортировать настройки?"),
+                Content = Strings.Pick("The file will replace your layout, language, device settings, and weather city.",
+                    "Файл заменит раскладку, язык, настройки устройств и город для погоды."),
+                PrimaryButtonText = Strings.Pick("Import", "Импортировать"),
+                CloseButtonText = Strings.Pick("Cancel", "Отмена"),
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && !closed)
+                Send(new Edit("import-settings", Value: file.Path));
         }
         catch (Exception e) { ShowError(e.Message); }
         finally { if (!closed) SettingsMenu.IsEnabled = true; }

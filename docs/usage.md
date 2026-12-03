@@ -85,9 +85,9 @@ For Logitech receivers, TaskbarKit polls active devices directly over USB HID fo
 
 ## Settings, updates and removal
 
-In the widget editor, choose **Settings → Export JSON…** to save your panels, widgets, language, device order and visibility, and weather city. Both file dialogs start in **Documents\TaskbarKit**. You can choose a different folder.
+In the widget editor, choose **Settings → Export JSON** to save your panels, widgets, language, device order and visibility, and weather city. TaskbarKit creates `TaskbarKit-YYYY-MM-DD.json` in **Documents\TaskbarKit** using the current date. If the file already exists, TaskbarKit adds a number to the new filename and shows where it saved the copy.
 
-Choose **Settings → Import JSON…**, select a TaskbarKit backup, and confirm to replace the current settings with the ones in the file. The editor and taskbar update immediately. Set Windows startup on each PC in the editor.
+Choose **Settings → Import JSON…**, select a TaskbarKit backup, and confirm to replace the current settings with the ones in the file. The dialog opens in **Documents\TaskbarKit**. The editor and taskbar update immediately. Set Windows startup on each PC in the editor.
 
 The active settings files are in `%LOCALAPPDATA%\TaskbarKit`. To back them up directly, copy them after exiting the application.
 

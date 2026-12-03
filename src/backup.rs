@@ -3,9 +3,11 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, Write},
+    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
 };
+use windows_sys::Win32::Storage::FileSystem::MoveFileW;
 
 const VERSION: u64 = 1;
 const CITY_FILE: &str = "weather-city.txt";
@@ -77,16 +79,7 @@ fn document(settings: &Settings, order: &Order, city: &str) -> Value {
     })
 }
 
-pub fn export(path: &Path, settings: &Settings, order: &Order) -> io::Result<()> {
-    if !path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-    {
-        return Err(io::Error::other(pick(
-            "Choose a file with the .json extension.",
-            "Выберите файл с расширением .json.",
-        )));
-    }
+pub fn export(path: &Path, settings: &Settings, order: &Order) -> io::Result<PathBuf> {
     let city_path = profile_dir()?.join(CITY_FILE);
     let city = match fs::read_to_string(city_path) {
         Ok(raw) => weather::parse_city(&raw)
@@ -95,10 +88,42 @@ pub fn export(path: &Path, settings: &Settings, order: &Order) -> io::Result<()>
         Err(e) if e.kind() == io::ErrorKind::NotFound => weather::DEFAULT_CITY.into(),
         Err(e) => return Err(e),
     };
-    let mut json = serde_json::to_string_pretty(&document(settings, order, &city))?;
+    write_export(path, &document(settings, order, &city))
+}
+
+fn write_export(path: &Path, document: &Value) -> io::Result<PathBuf> {
+    let stem = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = fs::canonicalize(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let mut json = serde_json::to_string_pretty(document)?;
     json.push('\n');
-    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    StagedFile::write(parent, json.as_bytes())?.replace(path)
+    let staged = StagedFile::write(&dir, json.as_bytes())?;
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    let source = wide(&staged.0);
+    for index in 1..=u32::MAX {
+        let name = if index == 1 {
+            format!("{stem}.json")
+        } else {
+            format!("{stem}-{index}.json")
+        };
+        let target = wide(&dir.join(&name));
+        // MoveFileW publishes the complete file without replacing an earlier export.
+        if unsafe { MoveFileW(source.as_ptr(), target.as_ptr()) } != 0 {
+            return Ok(path.with_file_name(name));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
 struct StagedFile(PathBuf);
@@ -202,6 +227,27 @@ mod tests {
         assert!(Backup::decode(&json.to_string()).is_err());
         json["version"] = 2.into();
         assert!(Backup::decode(&json.to_string()).is_err());
+    }
+
+    #[test]
+    fn dated_exports_can_be_imported_and_keep_earlier_copies() {
+        let dir =
+            std::env::temp_dir().join(format!("taskbarkit-export-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let requested = dir.join("TaskbarKit-2026-12-03.json");
+        let settings = Settings::default();
+        let order = Order::default();
+        let first = write_export(&requested, &document(&settings, &order, "Тамбов")).unwrap();
+        let second = write_export(&requested, &document(&settings, &order, "Стамбул")).unwrap();
+        assert_eq!(first, requested);
+        assert_eq!(second, dir.join("TaskbarKit-2026-12-03-2.json"));
+        let first_backup = Backup::read(&first).unwrap();
+        assert_eq!(first_backup.city, "Тамбов");
+        assert_eq!(first_backup.settings.encode(), settings.encode());
+        assert_eq!(Backup::read(&second).unwrap().city, "Стамбул");
+        fs::remove_file(first).unwrap();
+        fs::remove_file(second).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
