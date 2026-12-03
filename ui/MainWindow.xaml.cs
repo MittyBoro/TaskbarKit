@@ -143,7 +143,7 @@ public sealed partial class MainWindow : Window
         bool topology = languageChanged || previous == null || !previous.Monitors.SequenceEqual(next.Monitors) || previous.Start != next.Start
             || !previous.Panels.Select(PanelSignature).SequenceEqual(next.Panels.Select(PanelSignature));
         bool rebuild = topology || previous == null || !previous.Library.SequenceEqual(next.Library)
-            || !previous.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer)).SequenceEqual(next.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer)));
+            || !previous.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer,c.FullHeightOnly)).SequenceEqual(next.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer,c.FullHeightOnly)));
         state = next;
         if (previous == null) SettingsMenu.IsEnabled = true;
         LanguagePicker.SelectedIndex = Array.IndexOf(languageKeys, next.Language);

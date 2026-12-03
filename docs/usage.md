@@ -35,6 +35,8 @@ Each panel has its own alignment and **Add widget** menu. Right-click a panel on
 
 Click a widget to configure it. Drag it within a strip or onto another panel on the map. Drop at the center height for a full-height column or near the top or bottom for a half-height widget. Drop on the upper or lower half of an existing widget to stack two readings. Drop at the side of a column to insert a separate one. Empty halves survive a restart. **Add widget → Spacer** inserts an 8-pixel gap at 100% scale across both rows. Drag the **↔** tile to place it.
 
+Choose **Add widget → Collapse widgets** and drag the chevron in front of the first column you want to hide. Click the chevron on the taskbar to fold both rows to its right, up to the end of that panel. The left-pointing chevron folds the widgets and the right-pointing chevron opens them. Each monitor can be folded independently. Panels start expanded when TaskbarKit launches. If Windows animation effects are turned off, the change is immediate.
+
 A battery group moves as one widget. Switch **Show on taskbar** off to keep a hidden widget in the editor. **Remove from panel** or the **Remove widget** context command deletes that instance. Weather, network and hardware widgets have a separate icon switch. Where configured, clicking a hardware widget opens the selected Task Manager section.
 
 Use Tab to focus a widget. **Ctrl+←/→** reorders columns, **Ctrl+↑/↓** selects a half, **Ctrl+Enter** uses the full height and **Ctrl+Tab** moves the widget to another panel.
@@ -57,11 +59,11 @@ Counters update once a second. A dash appears while disconnected or before two s
 
 ## Music
 
-In the widget editor, select a panel and choose **Add widget → Music**. The widget follows the current Windows media session. The cover appears first, followed by the artist and track title, then the playback buttons. If the description is too long to fit, it scrolls and fades out at the right edge. A full-height widget shows elapsed time and total duration on the second line. A dash marks a time the player did not supply. Hover over the track to see the full description.
+In the widget editor, select a panel and choose **Add widget → Music**. The widget follows the current Windows media session. The cover appears first, followed by the artist and track title, then the playback buttons. If the description is too long to fit, it scrolls and fades out at the right edge. When you pause playback, the title finishes its current pass and stays at the beginning until playback resumes. A full-height widget shows elapsed time and total duration on the second line. A dash marks a time the player did not supply. Hover over the track to see the full description.
 
 Use **Show cover** and **Show text** on the widget card to choose what appears beside the buttons. Turning off text hides the title and playback time.
 
-Use the buttons for the previous track, play or pause, and the next track. Windows reports which actions the player supports. When there is no active media session, the widget shows **No active media** and disables the controls.
+Click anywhere outside the playback buttons to open the app for the current track. Use the buttons for the previous track, play or pause, and the next track. Windows reports which actions the player supports. When there is no active media session, the widget shows **No active media** and disables the controls.
 
 ## Hardware readings
 

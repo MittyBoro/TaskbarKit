@@ -3,6 +3,7 @@
 mod backup;
 mod devices;
 mod editor;
+mod fold;
 mod hardware;
 mod language;
 mod logitech;

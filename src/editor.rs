@@ -215,7 +215,7 @@ fn card(
         },
         _ => widget.glyph(),
     };
-    json!({"slot":entry.slot.key(),"battery":widget==Widget::Batteries,"spacer":widget==Widget::Spacer,"preview":preview,
+    json!({"slot":entry.slot.key(),"battery":widget==Widget::Batteries,"spacer":widget==Widget::Spacer,"fullHeightOnly":widget.full_height_only(),"preview":preview,
            "key":entry.id.to_string(),"label":label,"glyph":glyph,
             "panel":entry.panel,"enabled":entry.enabled,"fields":fields,
             "devices":(widget==Widget::Batteries).then(||devices.iter().map(|d|json!({"id":d.id,"name":d.name,"visible":settings.selections.get(&entry.id).map_or(d.visible, |ids| ids.contains(&d.id))})).collect::<Vec<_>>())})

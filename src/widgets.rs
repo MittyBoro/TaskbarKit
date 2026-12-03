@@ -12,15 +12,17 @@ pub enum Widget {
     Batteries,
     Spacer,
     Music,
+    Fold,
 }
 impl Widget {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Weather,
         Self::Network,
         Self::Hardware,
         Self::Batteries,
         Self::Spacer,
         Self::Music,
+        Self::Fold,
     ];
     pub fn key(self) -> &'static str {
         [
@@ -30,6 +32,7 @@ impl Widget {
             "batteries",
             "spacer",
             "music",
+            "fold",
         ][self as usize]
     }
     pub fn label(self) -> &'static str {
@@ -41,16 +44,17 @@ impl Widget {
                 "Заряд устройств",
                 "Отступ",
                 "Музыка",
+                "Сворачивание",
             ][self as usize],
         )
     }
     pub fn glyph(self) -> &'static str {
         [
-            "\u{e753}", "\u{e968}", "\u{e9ca}", "\u{e83f}", "\u{e7ad}", "\u{ec4f}",
+            "\u{e753}", "\u{e968}", "\u{e9ca}", "\u{e83f}", "\u{e7ad}", "\u{ec4f}", "\u{e76b}",
         ][self as usize]
     }
     pub fn full_height_only(self) -> bool {
-        matches!(self, Self::Batteries | Self::Spacer)
+        matches!(self, Self::Batteries | Self::Spacer | Self::Fold)
     }
     pub fn parse(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|w| w.key() == key)
@@ -87,12 +91,20 @@ pub struct ChargeGroup {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
-    Spacer,
+    Fold(u64, u8),
+    Spacer(usize),
     Widget(usize),
     Compact(usize, Slot),
     Device(usize, Option<ChargeGroup>),
 }
 impl Tile {
+    pub fn same_item(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Fold(a, _), Self::Fold(b, _)) => a == b,
+            _ => self == other,
+        }
+    }
+
     pub fn device(self) -> Option<usize> {
         if let Self::Device(i, _) = self {
             Some(i)
@@ -181,7 +193,7 @@ impl Field {
             Widget::Hardware => &[Component, Reading, Size, Icon],
             Widget::Batteries => &[BatteryDisplay, BatteryTwoRows, BatteryClick],
             Widget::Music => &[MusicCover, MusicText],
-            Widget::Spacer => &[],
+            Widget::Spacer | Widget::Fold => &[],
         }
     }
     pub fn key(self) -> &'static str {
@@ -1194,7 +1206,9 @@ impl Settings {
             } else if let Some(&w) = widths.get(i) {
                 zone.push((
                     if e.widget == Widget::Spacer {
-                        Tile::Spacer
+                        Tile::Spacer(i)
+                    } else if e.widget == Widget::Fold {
+                        Tile::Fold(e.id, 0)
                     } else if e.compact() {
                         Tile::Compact(
                             i,
@@ -1218,6 +1232,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fold_can_be_inserted_before_a_saved_column_and_round_trips() {
+        let mut settings = Settings::decode(
+            "layout 2\nstrip 0 left center \"all\"\n3 network left on slot=upper source=vpn\n2 network left off slot=joined source=ethernet",
+        );
+        let previous = settings.clone();
+        let id = settings.add("fold", None, 0).unwrap();
+        assert_eq!(settings.place(id, 0, Slot::Upper, None, Some(3)), None);
+        settings.place(id, 0, Slot::Full, Some(3), None).unwrap();
+        assert_eq!(settings.entries[1..], previous.entries);
+        assert_eq!(Settings::decode(&settings.encode()), settings);
+        assert_eq!(Settings::from_json(&settings.to_json()), Some(settings));
+    }
 
     #[test]
     fn music_display_options_default_on_and_save_independently() {
@@ -1257,7 +1285,7 @@ mod tests {
             [
                 (Tile::Compact(1, Slot::Upper), 24),
                 (Tile::Compact(2, Slot::Joined), 28),
-                (Tile::Spacer, 8)
+                (Tile::Spacer(3), 8)
             ]
         );
     }

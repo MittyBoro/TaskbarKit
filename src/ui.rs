@@ -10,7 +10,7 @@ use crate::{
     weather::{self, Weather},
 };
 use crate::{
-    editor,
+    editor, fold,
     widgets::{Field, Settings, Tile, Widget},
 };
 use std::{
@@ -40,6 +40,7 @@ use windows_sys::{
 
 const TRAY_EVENT: u32 = WM_APP + 1;
 const OPEN_MENU: u32 = WM_APP + 2;
+const FOLD_TIMER: usize = 3;
 const MUSIC_SCROLL_TIMER: usize = 2;
 enum Update {
     Devices(Result<Vec<Device>, String>),
@@ -70,6 +71,8 @@ struct ZoneWindow {
     child: HWND,
     retry_child: Instant,
     layout: Option<Layout>,
+    monitor: String,
+    fold_layouts: Option<(HWND, Layout, Layout)>,
     hovered: Option<paint::Hit>,
     scrolls_music: bool,
 }
@@ -81,6 +84,8 @@ impl ZoneWindow {
             child: null_mut(),
             retry_child: Instant::now(),
             layout: None,
+            monitor: String::new(),
+            fold_layouts: None,
             hovered: None,
             scrolls_music: false,
         }
@@ -97,7 +102,9 @@ struct State {
     music_requests: Sender<music::Request>,
     music: Option<music::Snapshot>,
     music_scroll_start: Instant,
+    music_paused_at: Option<Duration>,
     music_timer: bool,
+    folds: std::collections::BTreeMap<String, fold::ScreenFolds>,
     elevated_storage: Option<Instant>,
     readings: Vec<paint::Reading>,
     weather: [Weather; 2],
@@ -160,7 +167,17 @@ impl State {
                 self.music = None;
             }
         }
-        self.music_scroll_start = Instant::now();
+        for screen in self.folds.values_mut() {
+            screen.folded.retain(|id| {
+                !imported
+                    && value
+                        .entries
+                        .iter()
+                        .any(|e| e.enabled && e.widget == Widget::Fold && e.id == *id)
+            });
+            screen.motion = None;
+        }
+        unsafe { KillTimer(self.controller, FOLD_TIMER) };
         self.widgets = value;
         self.update_visible();
         self.repaint = true;
@@ -334,7 +351,9 @@ pub fn run() -> std::io::Result<()> {
                 music_requests,
                 music: None,
                 music_scroll_start: Instant::now(),
+                music_paused_at: None,
                 music_timer: false,
+                folds: Default::default(),
                 elevated_storage: None,
                 storage_refresh,
                 speed: Speed::default(),
@@ -604,8 +623,21 @@ fn tick(hwnd: HWND) {
                             }
                             _ => (true, true),
                         };
+                        let playing = value.as_ref().is_some_and(|track| track.playback.playing);
                         if description_changed {
                             s.music_scroll_start = Instant::now();
+                            s.music_paused_at = (!playing).then_some(Duration::ZERO);
+                        } else if playing {
+                            if s.music_paused_at.take().is_some()
+                                && !s
+                                    .zones
+                                    .iter()
+                                    .any(|z| z.layout.is_some() && z.scrolls_music)
+                            {
+                                s.music_scroll_start = Instant::now();
+                            }
+                        } else if s.music_paused_at.is_none() {
+                            s.music_paused_at = Some(s.music_scroll_start.elapsed());
                         }
                         s.music = value;
                         redraw |= details_changed;
@@ -745,7 +777,8 @@ fn tick(hwnd: HWND) {
                 .iter()
                 .zip(&s.readings)
                 .filter(|(e, _)| {
-                    e.enabled && !matches!(e.widget, Widget::Batteries | Widget::Spacer)
+                    e.enabled
+                        && !matches!(e.widget, Widget::Batteries | Widget::Spacer | Widget::Fold)
                 })
                 .map(|(_, r)| r.summary())
                 .collect();
@@ -773,23 +806,36 @@ fn tick(hwnd: HWND) {
                 s.widgets.tiles(&measured, &groups)
             });
             let (monitor, _) = screen.identity();
-            let mut zones = [Vec::new(), Vec::new()];
-            let mut sections = [Vec::new(), Vec::new()];
-            for (p, tiles) in s.widgets.panels.iter().zip(widths.iter()) {
-                if !tiles.is_empty() && p.monitors.shows(&monitor, i == 0) {
-                    zones[p.right as usize].extend_from_slice(tiles);
-                    sections[p.right as usize].push((tiles.len(), p.align));
-                }
-            }
             let buttons = s
                 .edges
                 .iter()
                 .find(|(b, _)| *b == screen.bar as isize)
                 .map(|(_, edge)| *edge);
-            let (left, right) =
+            let folds = s.folds.entry(monitor.clone()).or_default();
+            let positions = |closed| {
+                let mut zones = [Vec::new(), Vec::new()];
+                let mut sections = [Vec::new(), Vec::new()];
+                for (p, tiles) in s.widgets.panels.iter().zip(widths.iter()) {
+                    if !tiles.is_empty() && p.monitors.shows(&monitor, i == 0) {
+                        let visible = fold::panel_tiles(
+                            tiles,
+                            &folds.folded,
+                            folds.motion.map(|m| (m.id, closed)),
+                        );
+                        sections[p.right as usize].push((visible.len(), p.align));
+                        zones[p.right as usize].extend(visible);
+                    }
+                }
                 taskbar::positions(screen, &sections, &zones, dpi, buttons, s.widgets.battery())
-                    .unwrap_or_default();
-            next.extend([(screen.bar, left), (screen.bar, right)]);
+                    .unwrap_or_default()
+            };
+            let (left, right) = positions(false);
+            let (folded_left, folded_right) =
+                folds.motion.map(|_| positions(true)).unwrap_or_default();
+            next.extend([
+                (monitor.clone(), screen.bar, left, folded_left),
+                (monitor, screen.bar, right, folded_right),
+            ]);
         }
         let theme = std::mem::take(&mut s.theme_changed).then_some(s.light);
         (next, redraw, metrics_changed, s.notify_icon, title, theme)
@@ -842,8 +888,27 @@ fn tick(hwnd: HWND) {
         let windows = STATE.with(|slot| slot.borrow().as_ref().unwrap().zones.len());
         let mut layouts = layouts.into_iter();
         for i in 0..windows {
-            let (bar, layout) = layouts.next().unwrap_or((null_mut(), None));
-            update_zone(i, bar, layout, redraw, metrics_changed);
+            let (monitor, bar, layout, folded) = layouts.next().unwrap_or_default();
+            let frame = STATE.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                let s = slot.as_mut().unwrap();
+                let zone = &mut s.zones[i];
+                zone.monitor = monitor;
+                zone.fold_layouts = None;
+                if let (Some(motion), Some(open), Some(closed)) = (
+                    s.folds.get(&zone.monitor).and_then(|f| f.motion),
+                    layout.as_ref(),
+                    folded,
+                ) && *open != closed
+                {
+                    let frame =
+                        fold::frame(open, &closed, motion.id, motion.progress(Instant::now()));
+                    zone.fold_layouts = Some((bar, open.clone(), closed));
+                    return Some(frame);
+                }
+                layout
+            });
+            update_zone(i, bar, frame, redraw, metrics_changed);
         }
         sync_music_timer();
         if !tray_present && notification(hwnd, NIM_ADD) {
@@ -954,28 +1019,30 @@ fn hit(layout: &Layout, readings: &[paint::Reading], x: i32, y: i32) -> Option<p
     let index = layout
         .cells
         .iter()
-        .position(|c| c.tile != Tile::Spacer && c.contains(x, y))?;
+        .position(|c| c.opacity == 255 && !matches!(c.tile, Tile::Spacer(_)) && c.contains(x, y))?;
     let cell = layout.cells[index];
-    let mut hit = paint::Hit {
-        cell: index,
-        control: None,
-    };
-    if let Some(music) = cell
+    let music = if let Some(music) = cell
         .tile
         .entry()
         .and_then(|i| readings.get(i))
         .and_then(|r| r.music.as_ref())
     {
+        let session = music.session()?;
         let geometry = music.geometry(cell, layout.dpi);
         let control = music::Control::ALL.into_iter().find(|&control| {
             let rect = geometry.button(control);
-            music.playback().allows(control)
-                && (rect.left..rect.right).contains(&x)
-                && (rect.top..rect.bottom).contains(&y)
-        })?;
-        hit.control = Some(control);
-    }
-    Some(hit)
+            (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
+        });
+        let action = match control {
+            Some(c) if music.playback().allows(c) => music::Action::Playback(c),
+            Some(_) => return None,
+            None => music::Action::OpenPlayer,
+        };
+        Some((session, action))
+    } else {
+        None
+    };
+    Some(paint::Hit { cell: index, music })
 }
 
 fn render(hwnd: HWND) {
@@ -991,7 +1058,10 @@ fn render(hwnd: HWND) {
             s.widgets.battery(),
             s.light,
             z.hovered,
-            s.music_scroll_start.elapsed(),
+            paint::MusicScrollTime {
+                elapsed: s.music_scroll_start.elapsed(),
+                paused_at: s.music_paused_at,
+            },
         ))
     });
     if let Some((layout, devices, readings, prefs, light, hovered, elapsed)) = frame {
@@ -1007,6 +1077,61 @@ fn render(hwnd: HWND) {
             s.repaint |= !presented;
         });
     }
+}
+
+fn toggle_fold(zone: usize, id: u64) {
+    let hwnd = STATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let s = slot.as_mut().unwrap();
+        let mut animate = 1i32;
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                (&mut animate as *mut i32).cast(),
+                0,
+            );
+            let animated = animate != 0 && SetTimer(s.controller, FOLD_TIMER, 16, None) != 0;
+            if let Some(folds) = s.folds.get_mut(&s.zones[zone].monitor) {
+                folds.toggle(id, animated, Instant::now());
+            }
+        }
+        s.controller
+    });
+    tick(hwnd);
+}
+
+fn animate_fold() {
+    let frames = STATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let s = slot.as_mut()?;
+        let now = Instant::now();
+        let mut frames = Vec::new();
+        for (i, zone) in s.zones.iter_mut().enumerate() {
+            if let Some((bar, open, closed)) = &zone.fold_layouts
+                && let Some(motion) = s.folds.get(&zone.monitor).and_then(|f| f.motion)
+            {
+                let progress = motion.progress(now);
+                frames.push((i, *bar, fold::frame(open, closed, motion.id, progress)));
+                if motion.finished(progress) {
+                    zone.fold_layouts = None;
+                }
+            }
+        }
+        for screen in s.folds.values_mut() {
+            if screen.motion.is_some_and(|m| m.finished(m.progress(now))) {
+                screen.motion = None;
+            }
+        }
+        if s.folds.values().all(|f| f.motion.is_none()) {
+            unsafe { KillTimer(s.controller, FOLD_TIMER) };
+        }
+        Some(frames)
+    });
+    for (i, bar, frame) in frames.unwrap_or_default() {
+        update_zone(i, bar, Some(frame), false, false);
+    }
+    sync_music_timer();
 }
 
 fn sync_music_timer() {
@@ -1075,6 +1200,7 @@ fn hover(hwnd: HWND, item: Option<paint::Hit>) {
 struct Press {
     zone: usize,
     from: paint::Hit,
+    tile: Tile,
     start: (i32, i32),
 }
 
@@ -1250,6 +1376,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 });
             }
+            WM_TIMER if wparam == FOLD_TIMER => animate_fold(),
             WM_TIMER if wparam == MUSIC_SCROLL_TIMER => scroll_music(hwnd),
             WM_TIMER if wparam == 1 => {
                 // A background taskbar child may miss the button-up outside its window.
@@ -1298,7 +1425,11 @@ unsafe extern "system" fn wnd_proc(
                     };
                     SetCapture(hwnd);
                     STATE.with(|slot| {
-                        slot.borrow_mut().as_mut().unwrap().press = Some(Press {
+                        let mut slot = slot.borrow_mut();
+                        let s = slot.as_mut().unwrap();
+                        let tile = s.zones[zone].layout.as_ref().unwrap().cells[from.cell].tile;
+                        s.press = Some(Press {
+                            tile,
                             zone,
                             from,
                             start: (lparam as i16 as i32, (lparam >> 16) as i16 as i32),
@@ -1314,28 +1445,10 @@ unsafe extern "system" fn wnd_proc(
             WM_LBUTTONUP => {
                 cancel_moved_click(hwnd, lparam);
                 let Some(p) = clear_press(hwnd) else { return 0 };
-                let Some(clicked) = item_at(hwnd, lparam).filter(|&i| i == p.from) else {
+                let Some(clicked) = item_at(hwnd, lparam).filter(|i| i.music == p.from.music)
+                else {
                     return 0;
                 };
-                if let Some(control) = clicked.control {
-                    STATE.with(|slot| {
-                        let slot = slot.borrow();
-                        let s = slot.as_ref().unwrap();
-                        let Some(id) = s.zones[p.zone]
-                            .layout
-                            .as_ref()
-                            .and_then(|l| l.cells.get(clicked.cell))
-                            .and_then(|c| c.tile.entry())
-                            .and_then(|i| s.readings.get(i))
-                            .and_then(|r| r.music.as_ref())
-                            .and_then(paint::Music::session)
-                        else {
-                            return;
-                        };
-                        let _ = s.music_requests.send(music::Request::Control(id, control));
-                    });
-                    return 0;
-                }
                 let tile = STATE.with(|slot| {
                     let s = slot.borrow();
                     Some(
@@ -1347,6 +1460,21 @@ unsafe extern "system" fn wnd_proc(
                             .tile,
                     )
                 });
+                if !tile.is_some_and(|t| t.same_item(p.tile)) {
+                    return 0;
+                }
+                if let Some((id, action)) = clicked.music {
+                    STATE.with(|slot| {
+                        let slot = slot.borrow();
+                        let s = slot.as_ref().unwrap();
+                        let _ = s.music_requests.send(music::Request::Act(id, action));
+                    });
+                    return 0;
+                }
+                if let Some(Tile::Fold(id, _)) = tile {
+                    toggle_fold(p.zone, id);
+                    return 0;
+                }
                 let entry = tile.and_then(|tile| {
                     STATE.with(|slot| {
                         let state = slot.borrow();
@@ -1368,7 +1496,7 @@ unsafe extern "system" fn wnd_proc(
                             _ => "none",
                         },
                         Widget::Batteries => e.prefs.key(Field::BatteryClick),
-                        Widget::Spacer | Widget::Music => "none",
+                        Widget::Spacer | Widget::Music | Widget::Fold => "none",
                     };
                     if action == "bluetooth" {
                         open_bluetooth(hwnd);
@@ -1537,4 +1665,59 @@ fn needs_music(settings: &Settings) -> bool {
         .entries
         .iter()
         .any(|e| e.enabled && e.widget == Widget::Music)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn music_body_opens_only_the_displayed_session_and_disabled_buttons_stay_inert() {
+        let mut settings = Settings::default();
+        let id = settings.add("music", None, 0).unwrap();
+        let entry = *settings.entries.iter().find(|e| e.id == id).unwrap();
+        let (cells, width, height) =
+            taskbar::arrange_cells(&[(Tile::Widget(0), 240)], 40, 240, 96, settings.battery());
+        let layout = Layout {
+            x: 0,
+            y: 0,
+            width,
+            height,
+            cells,
+            dpi: 96,
+            on_bar: true,
+        };
+        let empty = [paint::Reading::music(entry, None)];
+        assert!(hit(&layout, &empty, 1, 20).is_none());
+        let active = [paint::Reading::music(
+            entry,
+            Some(music::Snapshot {
+                id: 7,
+                metadata: Default::default(),
+                playback: Default::default(),
+                progress: Default::default(),
+            }),
+        )];
+        let geometry = active[0]
+            .music
+            .as_ref()
+            .unwrap()
+            .geometry(layout.cells[0], 96);
+        for x in [
+            1,
+            geometry.track.left,
+            geometry.track.right - 1,
+            geometry.button(music::Control::Previous).right,
+            width - 1,
+        ] {
+            assert_eq!(
+                hit(&layout, &active, x, 20).unwrap().music,
+                Some((7, music::Action::OpenPlayer))
+            );
+        }
+        for button in music::Control::ALL {
+            let rect = geometry.button(button);
+            assert!(hit(&layout, &active, (rect.left + rect.right) / 2, 20).is_none());
+        }
+    }
 }

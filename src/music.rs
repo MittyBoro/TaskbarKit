@@ -53,8 +53,16 @@ impl Control {
 
 pub enum Request {
     Enable(bool),
-    Control(u64, Control),
+    Act(u64, Action),
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    OpenPlayer,
+    Playback(Control),
+}
+
+mod player;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Metadata {
@@ -301,11 +309,20 @@ impl Active {
         }
     }
 
-    fn sample(&mut self, command: Option<(u64, Control)>) -> Snapshot {
+    fn sample(&mut self, command: Option<(u64, Action)>) -> Snapshot {
         let (mut playback, mut rate) = Playback::read(&self.session).unwrap_or_default();
-        if let Some((_, control)) = command.filter(|(id, _)| *id == self.snapshot.id) {
-            let _ = playback.send(&self.session, control);
-            (playback, rate) = Playback::read(&self.session).unwrap_or_default();
+        if let Some((_, action)) = command.filter(|(id, _)| *id == self.snapshot.id) {
+            match action {
+                Action::OpenPlayer => {
+                    if let Ok(source) = self.session.SourceAppUserModelId() {
+                        player::open(&source.to_string_lossy());
+                    }
+                }
+                Action::Playback(control) => {
+                    let _ = playback.send(&self.session, control);
+                    (playback, rate) = Playback::read(&self.session).unwrap_or_default();
+                }
+            }
         }
         self.snapshot.playback = playback;
         if self.changed.swap(false, Ordering::Relaxed) || self.event.is_none() {
@@ -410,7 +427,7 @@ pub fn run(
                 enabled = value;
                 None
             }
-            Ok(Request::Control(id, control)) => Some((id, control)),
+            Ok(Request::Act(id, action)) => Some((id, action)),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };

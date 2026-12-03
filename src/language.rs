@@ -57,6 +57,7 @@ pub fn label(text: &str) -> &str {
         "Аппаратный показатель" => "Hardware reading",
         "Заряд устройств" => "Device batteries",
         "Отступ" => "Spacer",
+        "Сворачивание" => "Collapse widgets",
         "Музыка" => "Music",
         "Обновление" => "Refresh interval",
         "Источник" => "Source",

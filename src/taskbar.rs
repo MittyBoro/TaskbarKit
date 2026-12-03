@@ -250,6 +250,7 @@ pub enum CellRow {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Cell {
+    pub opacity: u8,
     pub tile: Tile,
     pub row: CellRow,
     pub x: i32,
@@ -700,6 +701,7 @@ pub fn arrange_cells(
         }
         let lower = matches!(tile, Tile::Compact(_, Slot::Lower | Slot::Joined));
         cells.push(Cell {
+            opacity: 255,
             tile,
             row: if lower {
                 CellRow::Lower
@@ -721,6 +723,7 @@ pub fn arrange_cells(
         });
         if let Some((tile, _)) = bottom {
             cells.push(Cell {
+                opacity: 255,
                 tile,
                 row: CellRow::Lower,
                 x: cursor,

@@ -171,8 +171,23 @@ impl Tooltips {
                     self.labels.push(label);
                 };
                 for cell in &layout.cells {
+                    if cell.opacity < 255 {
+                        continue;
+                    }
                     let text = match cell.tile {
-                        Tile::Spacer => continue,
+                        Tile::Fold(_, turn) => if turn >= 128 {
+                            crate::language::pick(
+                                "Show widgets to the right",
+                                "Показать виджеты справа",
+                            )
+                        } else {
+                            crate::language::pick(
+                                "Hide widgets to the right",
+                                "Скрыть виджеты справа",
+                            )
+                        }
+                        .into(),
+                        Tile::Spacer(_) => continue,
                         Tile::Widget(n) | Tile::Compact(n, _) => {
                             let Some(r) = readings.get(n) else { continue };
                             if let Some(music) = &r.music {

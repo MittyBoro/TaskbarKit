@@ -45,10 +45,10 @@ pub fn present(
     prefs: Preferences,
     light: bool,
     hover: Option<Hit>,
-    music_elapsed: Duration,
+    music_time: MusicScrollTime,
 ) -> (bool, bool) {
     let mut marquee = Marquee {
-        elapsed: Some(music_elapsed),
+        time: Some(music_time),
         active: false,
     };
     let presented = render_pixels(
@@ -86,9 +86,15 @@ pub fn present(
     (presented, marquee.active)
 }
 
+#[derive(Clone, Copy)]
+pub struct MusicScrollTime {
+    pub elapsed: Duration,
+    pub paused_at: Option<Duration>,
+}
+
 #[derive(Default)]
 struct Marquee {
-    elapsed: Option<Duration>,
+    time: Option<MusicScrollTime>,
     active: bool,
 }
 
@@ -200,7 +206,7 @@ impl Preview {
                 let tiles = if e.widget == Widget::Batteries {
                     groups[i].clone()
                 } else {
-                    vec![(Tile::Widget(i), widths[i])]
+                    vec![(if e.widget == Widget::Fold { Tile::Fold(e.id, 0) } else { Tile::Widget(i) }, widths[i])]
                 };
                 let (cells, width, height) = crate::taskbar::arrange_cells(
                     &tiles,
@@ -245,7 +251,7 @@ fn colorize(
     let label_start = text_left(ICON, layout.dpi) as usize;
     let bg = if light { 240 } else { 35 };
     for (index, cell) in layout.cells.iter().enumerate() {
-        if cell.tile == Tile::Spacer {
+        if matches!(cell.tile, Tile::Spacer(_)) {
             continue;
         }
         let music = cell
@@ -254,22 +260,29 @@ fn colorize(
             .and_then(|i| readings.get(i))
             .and_then(|reading| reading.music.as_ref());
         let geometry = music.map(|m| m.geometry(*cell, layout.dpi));
-        let backdrop = music.map(|_| {
-            let inset = dip(2, layout.dpi);
-            let mut rect = cell.rect();
-            rect.left += inset;
-            rect.right -= inset;
-            rect.top += inset;
-            rect.bottom -= inset;
-            rect
+        // Keep the taskbar-style outline one physical pixel wide at every DPI.
+        let stroke = 1;
+        let backdrop = geometry.as_ref().map(|g| {
+            let rect = g.backdrop;
+            let inner = RECT {
+                left: rect.left + stroke,
+                top: rect.top + stroke,
+                right: rect.right - stroke,
+                bottom: rect.bottom - stroke,
+            };
+            (rect, inner)
         });
         let radius = dip(4, layout.dpi);
         let hover_alpha = if music.is_some() { 28 } else { 16 };
-        let backdrop_ink = Music::backdrop_ink(light);
+        let fill_alpha = Music::fill_alpha(light);
+        let tint = if light { 0 } else { 255 };
         let highlight_rect = hover
             .filter(|h| h.cell == index)
-            .and_then(|h| match h.control {
-                Some(control) => geometry.as_ref().map(|g| g.button(control)),
+            .and_then(|h| match h.music {
+                Some((_, music::Action::Playback(control))) => {
+                    geometry.as_ref().map(|g| g.button(control))
+                }
+                Some((_, music::Action::OpenPlayer)) => geometry.as_ref().map(|g| g.backdrop),
                 None => Some(cell.rect()),
             });
         let device = cell.tile.device().and_then(|i| devices.get(i));
@@ -322,18 +335,24 @@ fn colorize(
                     rounded_opacity(cell.x + x as i32, cell.y + y, rect, radius, alpha)
                 };
                 let highlight = highlight_rect.map_or(0, |rect| rounded(rect, hover_alpha));
-                let backdrop = backdrop.map_or(0, |rect| rounded(rect, Music::BACKDROP_ALPHA));
-                let tint = if light { 0 } else { 255 };
+                let (surface_alpha, surface_ink) = backdrop.map_or((0, 0), |(rect, inner)| {
+                    let outer = rounded(rect, 255);
+                    let inside = rounded_opacity(column, cell.y + y, inner, radius - stroke, 255);
+                    let edge = (outer.saturating_sub(inside) * 16 + 127) / 255;
+                    let fill = (outer * fill_alpha / 255) * (255 - edge) / 255;
+                    (edge + fill, tint * edge + 255 * fill)
+                });
                 // Compose the glyph, hover tint and backdrop in premultiplied BGRA.
                 let remaining = 255 - coverage;
                 let (alpha, background) = if layout.on_bar {
-                    let backdrop = backdrop * (255 - highlight) / 255;
+                    let backdrop = surface_alpha * (255 - highlight) / 255;
                     (
                         (coverage + (highlight + backdrop) * remaining / 255).max(1),
-                        (tint * highlight + backdrop_ink * backdrop) * remaining / 255,
+                        (tint * highlight + surface_ink * (255 - highlight) / 255) * remaining
+                            / 255,
                     )
                 } else {
-                    let panel = (bg * (255 - backdrop) + backdrop_ink * backdrop) / 255;
+                    let panel = (bg * (255 - surface_alpha) + surface_ink) / 255;
                     let base = (panel * (255 - highlight) + tint * highlight) / 255;
                     (255, base * remaining)
                 };
@@ -348,6 +367,17 @@ fn colorize(
         }
         if let Some((cover, geometry)) = music.and_then(Music::cover).zip(geometry) {
             draw_cover(pixels, layout.width, geometry.cover, cover, radius);
+        }
+        if cell.opacity < 255 {
+            let opacity = u32::from(cell.opacity);
+            for y in cell.y..cell.y + cell.height {
+                let start = (y * layout.width + cell.x) as usize;
+                for pixel in &mut pixels[start..start + cell.width as usize] {
+                    let rb = ((*pixel & 0x00ff00ff) * opacity >> 8) & 0x00ff00ff;
+                    let ag = (((*pixel >> 8) & 0x00ff00ff) * opacity >> 8) & 0x00ff00ff;
+                    *pixel = rb | (ag << 8);
+                }
+            }
         }
     }
 }
@@ -525,6 +555,7 @@ fn reading_font(dpi: u32) -> HFONT {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
+    Fold,
     Spacer,
     Music,
     Weather,
@@ -621,6 +652,12 @@ impl Reading {
         storage: &Storage,
     ) -> Self {
         let (style, icon, lines, tip) = match e.widget {
+            Widget::Fold => (
+                Style::Fold,
+                Mark::Glyph(""),
+                Default::default(),
+                String::new(),
+            ),
             Widget::Music => return Self::music(e, None),
             Widget::Weather => {
                 let two = !e.compact() && e.prefs.key(Field::WeatherRows) == "two";
@@ -789,6 +826,7 @@ impl Reading {
             text_width(dc, value, dpi)
         };
         match self.style {
+            Style::Fold => dip(32, dpi),
             Style::Spacer => dip(8, dpi),
             Style::Weather => {
                 let icon_space = if self.icon.is_none() {
@@ -824,7 +862,7 @@ impl Reading {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Hit {
     pub cell: usize,
-    pub control: Option<Control>,
+    pub music: Option<(u64, music::Action)>,
 }
 
 #[derive(Clone)]
@@ -837,6 +875,7 @@ pub struct Music {
 
 pub struct MusicGeometry {
     pub track: RECT,
+    backdrop: RECT,
     cover: RECT,
     title: RECT,
     buttons: [RECT; 3],
@@ -849,30 +888,36 @@ impl MusicGeometry {
 }
 
 impl Music {
-    const BACKDROP_ALPHA: u32 = 112;
     const BUTTON_WIDTH: i32 = 20;
     const BUTTON_GAP: i32 = 4;
-    const INSET: i32 = 6;
+    const INSET: i32 = 12;
     const COVER_GAP: i32 = 8;
     const CONTROL_GAP: i32 = 10;
 
-    fn backdrop_ink(light: bool) -> u32 {
-        if light { 246 } else { 48 }
+    fn fill_alpha(light: bool) -> u32 {
+        if light { 128 } else { 15 }
     }
 
-    fn cover_size(&self, dpi: u32) -> i32 {
-        if self.show_cover {
-            dip(if self.compact { 14 } else { 24 }, dpi)
-        } else {
-            0
-        }
+    fn backdrop_gap(&self, dpi: u32) -> i32 {
+        if self.compact { dip(1, dpi) } else { 0 }
+    }
+
+    fn cover_padding(&self, dpi: u32) -> i32 {
+        dip(if self.compact { 1 } else { 4 }, dpi)
     }
 
     fn width(&self, dpi: u32) -> i32 {
-        2 * dip(Self::INSET, dpi)
+        // Reserve the cover and its leading padding for the tallest taskbar row.
+        let leading = if self.show_cover {
+            let height = dip(if self.compact { 20 } else { 40 }, dpi);
+            dip(2, dpi) + height - 2 * self.backdrop_gap(dpi) - self.cover_padding(dpi)
+        } else {
+            dip(Self::INSET, dpi)
+        };
+        leading
+            + dip(Self::INSET, dpi)
             + 3 * dip(Self::BUTTON_WIDTH, dpi)
             + 2 * dip(Self::BUTTON_GAP, dpi)
-            + self.cover_size(dpi)
             + i32::from(self.show_cover && self.show_text) * dip(Self::COVER_GAP, dpi)
             + i32::from(self.show_cover || self.show_text) * dip(Self::CONTROL_GAP, dpi)
             + i32::from(self.show_text) * dip(84, dpi)
@@ -880,9 +925,22 @@ impl Music {
 
     pub fn geometry(&self, cell: Cell, dpi: u32) -> MusicGeometry {
         let bounds = cell.rect();
-        let inset = dip(Self::INSET, dpi).min(cell.width / 2);
-        let right = bounds.right - inset;
-        let inner = cell.width - 2 * inset;
+        let margin = dip(2, dpi).min(cell.width / 2);
+        let row_gap = self.backdrop_gap(dpi);
+        let backdrop = RECT {
+            left: bounds.left + margin,
+            right: bounds.right - margin,
+            top: bounds.top + row_gap,
+            bottom: bounds.bottom - row_gap,
+        };
+        let right = bounds.right - dip(Self::INSET, dpi).min(cell.width / 2);
+        let left = if self.show_cover {
+            backdrop.left + self.cover_padding(dpi)
+        } else {
+            bounds.left + dip(Self::INSET, dpi)
+        }
+        .min(right);
+        let inner = right - left;
         let gap = dip(Self::BUTTON_GAP, dpi).min(inner / 5);
         let button_width = dip(Self::BUTTON_WIDTH, dpi).min((inner - 2 * gap) / 3);
         let vertical = dip(if self.compact { 2 } else { 3 }, dpi).min(cell.height / 4);
@@ -899,13 +957,23 @@ impl Music {
                 bottom: button_top + button_height,
             }
         });
-        let cover_left = bounds.left + inset;
-        let track_right = (controls - dip(Self::CONTROL_GAP, dpi)).max(cover_left);
-        let cover_size = self
-            .cover_size(dpi)
-            .min(inner_height)
-            .min(track_right - cover_left);
-        let cover_top = bounds.top + (cell.height - cover_size) / 2;
+        let track_right = (controls - dip(Self::CONTROL_GAP, dpi)).max(left);
+        let height = backdrop.bottom - backdrop.top;
+        // A square inset on three sides ends at backdrop.left + height - padding.
+        let padding = self
+            .cover_padding(dpi)
+            .max(backdrop.left + height - track_right);
+        let cover_size = if self.show_cover {
+            (height - 2 * padding).max(0)
+        } else {
+            0
+        };
+        let cover_left = if cover_size > 0 {
+            backdrop.left + padding
+        } else {
+            left
+        };
+        let cover_top = backdrop.top + (height - cover_size) / 2;
         let cover = RECT {
             left: cover_left,
             right: cover_left + cover_size,
@@ -915,6 +983,7 @@ impl Music {
         let title_left =
             (cover.right + i32::from(self.show_cover) * dip(Self::COVER_GAP, dpi)).min(track_right);
         MusicGeometry {
+            backdrop,
             track: RECT {
                 left: cover_left,
                 right: if self.show_cover || self.show_text {
@@ -1025,8 +1094,8 @@ impl Music {
             let overflows = width > title.right - title.left;
             if overflows
                 && self.snapshot.is_some()
-                && let Some(elapsed) = marquee.elapsed
-                && scroll_title(dc, text, title, width, align, dpi, elapsed)
+                && let Some(time) = marquee.time
+                && scroll_title(dc, text, title, width, align, dpi, time)
             {
                 marquee.active = true;
             } else {
@@ -1047,12 +1116,19 @@ fn scroll_title(
     width: i32,
     align: u32,
     dpi: u32,
-    elapsed: Duration,
+    time: MusicScrollTime,
 ) -> bool {
     let period = width + dip(24, dpi);
     let speed = f64::from(dpi) * 18.0 / 96.0;
     let pause = 1.25;
-    let phase = elapsed.as_secs_f64() % (pause + f64::from(period) / speed);
+    let cycle = pause + f64::from(period) / speed;
+    let elapsed = time.elapsed.as_secs_f64();
+    if let Some(paused_at) = time.paused_at
+        && elapsed >= ((paused_at.as_secs_f64() / cycle).floor() + 1.0) * cycle
+    {
+        return false;
+    }
+    let phase = elapsed % cycle;
     let offset = ((phase - pause).max(0.0) * speed) as i32;
     unsafe {
         let saved = SaveDC(dc);
@@ -1144,9 +1220,14 @@ fn draw_masks(
         let fonts = Fonts::new(dpi);
         let text_font = fonts.get(13);
         let original_font = SelectObject(dc, text_font);
-        let icon_fonts = [ICON, ROW_ICON_HEIGHT]
+        let icon_fonts = [ICON, ROW_ICON_HEIGHT, 10]
             .map(|size| font(w!("Segoe Fluent Icons"), dip(size, dpi), FW_NORMAL));
+        let [_, music_icon, compact_music_icon] = icon_fonts;
         for (index, cell) in layout.cells.iter().enumerate() {
+            if let Tile::Fold(_, turn) = cell.tile {
+                draw_chevron(dc, *cell, dpi, turn);
+                continue;
+            }
             let Some(r) = cell.tile.entry().and_then(|i| readings.get(i)) else {
                 continue;
             };
@@ -1156,7 +1237,11 @@ fn draw_masks(
                     *cell,
                     dpi,
                     &fonts,
-                    icon_fonts[usize::from(music.compact)],
+                    if music.compact {
+                        compact_music_icon
+                    } else {
+                        music_icon
+                    },
                     &r.lines,
                     marquee,
                 );
@@ -1320,6 +1405,33 @@ fn draw_masks(
     fade
 }
 
+fn draw_chevron(dc: HDC, cell: Cell, dpi: u32, turn: u8) {
+    let scale = dpi as f32 / 96.0;
+    // At 125% Explorer's tray chevron has a 5.8 px diagonal leg and a 2 px stroke.
+    const LEG: f32 = 4.65;
+    const STROKE_RADIUS: f32 = 0.8;
+    let angle = std::f32::consts::PI * (f32::from(turn) / 255.0 - 0.5);
+    let (sin, cos) = angle.sin_cos();
+    let radius = dip(7, dpi);
+    let (cx, cy) = (cell.width / 2, cell.height / 2);
+    for y in (cy - radius).max(0)..(cy + radius + 1).min(cell.height) {
+        for x in (cx - radius).max(0)..(cx + radius + 1).min(cell.width) {
+            let dx = (x as f32 + 0.5 - cell.width as f32 / 2.0) / scale;
+            let dy = (y as f32 + 0.5 - cell.height as f32 / 2.0) / scale;
+            // Reflect across the centre line to measure both rounded strokes.
+            let px = (dx * cos + dy * sin).abs();
+            let py = dy * cos - dx * sin + LEG / 2.0;
+            let along = ((px + py) * 0.5).clamp(0.0, LEG);
+            let distance = (px - along).hypot(py - along);
+            let coverage = ((STROKE_RADIUS - distance) * scale + 0.5).clamp(0.0, 1.0);
+            if coverage > 0.0 {
+                let gray = (coverage * 255.0).round() as u32;
+                unsafe { SetPixelV(dc, cell.x + x, cell.y + y, gray * 0x010101) };
+            }
+        }
+    }
+}
+
 fn show_charge_label(device: &Device, prefs: Preferences) -> bool {
     prefs.percentages() || (device.level.is_none() && prefs.key(Field::BatteryDisplay) == "level")
 }
@@ -1404,6 +1516,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fold_chevron_rotates_in_the_same_bounds_in_both_themes() {
+        let mut settings = Settings::default();
+        let id = settings.add("fold", None, 0).unwrap();
+        let entry = *settings.entries.iter().find(|e| e.id == id).unwrap();
+        let reading = Reading::new(
+            entry,
+            &Weather::default(),
+            &Speed::default(),
+            Sensors::default(),
+            None,
+            &Storage::default(),
+        );
+        let prefs = settings.battery();
+        for dpi in [96, 120, 144] {
+            let width = widths(&[], std::slice::from_ref(&reading), dpi, prefs)[0];
+            assert_eq!(width, dip(32, dpi));
+            for light in [false, true] {
+                let image = |turn| {
+                    let (cells, width, height) = crate::taskbar::arrange_cells(
+                        &[(Tile::Fold(id, turn), width)],
+                        dip(40, dpi),
+                        500,
+                        dpi,
+                        prefs,
+                    );
+                    let layout = Layout {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                        cells,
+                        dpi,
+                        on_bar: true,
+                    };
+                    render_pixels(
+                        &layout,
+                        &[],
+                        &[],
+                        prefs,
+                        light,
+                        None,
+                        &mut Marquee::default(),
+                        |_, pixels| pixels.to_vec(),
+                    )
+                    .unwrap()
+                };
+                let left = image(0);
+                let right = image(255);
+                assert!(
+                    left.iter()
+                        .any(|p| p >> 24 > 200 && (p & 255) == if light { 25 } else { 255 })
+                );
+                let middle = left.len() / width as usize / 2;
+                let tip = &left[middle * width as usize..(middle + 1) * width as usize];
+                assert!(tip[..width as usize / 2].iter().any(|p| p >> 24 > 127));
+                assert!(tip[width as usize / 2..].iter().all(|p| p >> 24 < 127));
+                assert_ne!(left, right);
+                assert!(
+                    left.iter()
+                        .zip(right.iter().rev())
+                        .all(|(&a, &b)| (a >> 24).abs_diff(b >> 24) <= 1)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn music_scroll_is_clipped_to_the_description_and_leaves_other_readings_in_place() {
         use crate::widgets::Slot;
         use std::sync::Arc;
@@ -1449,7 +1628,12 @@ mod tests {
                     prefs,
                 );
                 let geometry = readings[0].music.as_ref().unwrap().geometry(cells[0], dpi);
-                assert_eq!(geometry.cover.left - cells[0].x, dip(Music::INSET, dpi));
+                let cover = geometry.cover;
+                let padding = cover.top - geometry.backdrop.top;
+                assert_eq!(padding, dip(if entry.compact() { 1 } else { 4 }, dpi));
+                assert_eq!(cover.left - geometry.backdrop.left, padding);
+                assert_eq!(geometry.backdrop.bottom - cover.bottom, padding);
+                assert_eq!(cover.right - cover.left, cover.bottom - cover.top);
                 assert_eq!(
                     geometry.title.left - geometry.cover.right,
                     dip(Music::COVER_GAP, dpi)
@@ -1475,9 +1659,12 @@ mod tests {
                 };
                 let pixel = |x, y| (y * width + x) as usize;
                 for light in [false, true] {
-                    let frame = |reading, seconds| {
+                    let frame = |reading, seconds, paused_at: Option<u64>| {
                         let mut marquee = Marquee {
-                            elapsed: Some(Duration::from_secs(seconds)),
+                            time: Some(MusicScrollTime {
+                                elapsed: Duration::from_secs(seconds),
+                                paused_at: paused_at.map(Duration::from_secs),
+                            }),
                             active: false,
                         };
                         let image = render_pixels(
@@ -1493,9 +1680,15 @@ mod tests {
                         .unwrap();
                         (marquee.active, image)
                     };
-                    let (scrolls_short, _) = frame(&readings[0], 3);
-                    let (scrolls_long, long) = frame(&readings[1], 0);
-                    let (_, moved) = frame(&readings[1], 3);
+                    let (scrolls_short, _) = frame(&readings[0], 3, None);
+                    let (scrolls_long, long) = frame(&readings[1], 0, None);
+                    let (_, moved) = frame(&readings[1], 3, None);
+                    let (finishing, paused) = frame(&readings[1], 3, Some(2));
+                    assert!(finishing && paused == moved);
+                    for seconds in [600, 700] {
+                        let (scrolling, stopped) = frame(&readings[1], seconds, Some(2));
+                        assert!(!scrolling && stopped == long);
+                    }
                     assert!(!scrolls_short && scrolls_long);
                     let cell = layout.cells[0];
                     let title_bottom = if slot == Slot::Full {
@@ -1514,10 +1707,16 @@ mod tests {
                         }
                     }
                     assert!(saw_motion);
-                    let backdrop = Music::BACKDROP_ALPHA;
-                    let shade =
-                        (backdrop << 24) | (Music::backdrop_ink(light) * backdrop / 255 * 0x010101);
-                    assert!(long.contains(&shade));
+                    let backdrop = Music::fill_alpha(light);
+                    let shade = backdrop * 0x01010101;
+                    let surface_x = geometry.title.left;
+                    let surface_y = cell.y + if entry.compact() { dip(1, dpi) } else { 0 };
+                    assert!(long[pixel(surface_x, surface_y)] >> 24 > backdrop);
+                    assert_eq!(long[pixel(surface_x - 2, surface_y + 1)], shade);
+                    assert_eq!(
+                        cell.x + cell.width - geometry.button(Control::Next).right,
+                        dip(Music::INSET, dpi)
+                    );
                     let cover = geometry.cover;
                     assert_eq!(
                         long[pixel(
@@ -1526,11 +1725,8 @@ mod tests {
                         )],
                         0xffc4480c
                     );
-                    for x in [cover.left, cover.right - 1] {
-                        for y in [cover.top, cover.bottom - 1] {
-                            assert_eq!(long[pixel(x, y)], shade);
-                        }
-                    }
+                    assert_eq!(long[pixel(cover.right - 1, cover.top)], shade);
+                    assert_eq!(long[pixel(cover.right - 1, cover.bottom - 1)], shade);
                     assert!(
                         long[pixel(cover.left, cover.top)..pixel(cover.right, cover.top)]
                             .iter()
@@ -1682,7 +1878,7 @@ mod tests {
             assert_eq!(width, dip(8, dpi));
             let row = dip(40, dpi);
             let (cells, width, height) =
-                crate::taskbar::arrange_cells(&[(Tile::Spacer, width)], row, 400, dpi, prefs);
+                crate::taskbar::arrange_cells(&[(Tile::Spacer(0), width)], row, 400, dpi, prefs);
             assert_eq!((cells[0].row, cells[0].height), (CellRow::Full, row));
             let layout = Layout {
                 x: 0,
@@ -1703,7 +1899,7 @@ mod tests {
                         light,
                         Some(Hit {
                             cell: 0,
-                            control: None
+                            music: None
                         }),
                         &mut Marquee::default(),
                         |_, pixels| pixels.iter().all(|&p| p == 0)
@@ -1764,6 +1960,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, &width)| {
                     let cell = Cell {
+                        opacity: 255,
                         tile: Tile::Widget(i),
                         row: CellRow::Full,
                         x,
@@ -1887,6 +2084,7 @@ mod tests {
     #[test]
     fn charge_fills_the_visible_device_glyph_from_the_bottom() {
         let cell = Cell {
+            opacity: 255,
             tile: Tile::Device(0, None),
             row: CellRow::Lower,
             x: 1,
