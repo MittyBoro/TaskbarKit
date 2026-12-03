@@ -104,7 +104,7 @@ struct State {
     music_scroll_start: Instant,
     music_paused_at: Option<Duration>,
     music_timer: bool,
-    folds: std::collections::BTreeMap<String, fold::ScreenFolds>,
+    folds: fold::Screens,
     elevated_storage: Option<Instant>,
     readings: Vec<paint::Reading>,
     weather: [Weather; 2],
@@ -167,20 +167,21 @@ impl State {
                 self.music = None;
             }
         }
-        for screen in self.folds.values_mut() {
-            screen.folded.retain(|id| {
-                !imported
-                    && value
-                        .entries
-                        .iter()
-                        .any(|e| e.enabled && e.widget == Widget::Fold && e.id == *id)
-            });
-            screen.motion = None;
+        if imported {
+            self.folds.clear();
+        } else if fold::reconcile(&mut self.folds, &value) {
+            self.save_folds();
         }
         unsafe { KillTimer(self.controller, FOLD_TIMER) };
         self.widgets = value;
         self.update_visible();
         self.repaint = true;
+    }
+
+    fn save_folds(&self) {
+        if let Err(error) = crate::profile::dir().and_then(|dir| fold::save(&dir, &self.folds)) {
+            eprintln!("Could not save taskbar fold state: {error}");
+        }
     }
 
     fn reading(&self, e: crate::widgets::Entry) -> paint::Reading {
@@ -335,6 +336,9 @@ pub fn run() -> std::io::Result<()> {
         let [(first, rx_first), (second, rx_second)] = std::array::from_fn(|_| mpsc::channel());
         let weather_refresh = [first, second];
         let widgets = Settings::load();
+        let folds = crate::profile::dir()
+            .map(|dir| fold::load(&dir, &widgets))
+            .unwrap_or_default();
         let music_enabled = needs_music(&widgets);
         STATE.with(|s| {
             *s.borrow_mut() = Some(State {
@@ -351,7 +355,7 @@ pub fn run() -> std::io::Result<()> {
                 music_scroll_start: Instant::now(),
                 music_paused_at: None,
                 music_timer: false,
-                folds: Default::default(),
+                folds,
                 elevated_storage: None,
                 storage_refresh,
                 speed: Speed::default(),
@@ -1092,6 +1096,7 @@ fn toggle_fold(zone: usize, id: u64) {
             let animated = animate != 0 && SetTimer(s.controller, FOLD_TIMER, 16, None) != 0;
             if let Some(folds) = s.folds.get_mut(&s.zones[zone].monitor) {
                 folds.toggle(id, animated, Instant::now());
+                s.save_folds();
             }
         }
         s.controller

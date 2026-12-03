@@ -49,7 +49,7 @@ impl Backup {
     }
 
     pub fn install(&self) -> io::Result<()> {
-        let dir = profile_dir()?;
+        let dir = crate::profile::dir()?;
         fs::create_dir_all(&dir)?;
         replace_files(
             &dir,
@@ -57,16 +57,10 @@ impl Backup {
                 ("widgets.txt", self.settings.encode()),
                 ("order.txt", self.order.encode()),
                 (CITY_FILE, format!("{}\n", self.city)),
+                (crate::fold::FILE_NAME, "{}".into()),
             ],
         )
     }
-}
-
-fn profile_dir() -> io::Result<PathBuf> {
-    Ok(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
-            .join("TaskbarKit"),
-    )
 }
 
 fn document(settings: &Settings, order: &Order, city: &str) -> Value {
@@ -80,7 +74,7 @@ fn document(settings: &Settings, order: &Order, city: &str) -> Value {
 }
 
 pub fn export(path: &Path, settings: &Settings, order: &Order) -> io::Result<PathBuf> {
-    let city_path = profile_dir()?.join(CITY_FILE);
+    let city_path = crate::profile::dir()?.join(CITY_FILE);
     let city = match fs::read_to_string(city_path) {
         Ok(raw) => weather::parse_city(&raw)
             .unwrap_or(weather::DEFAULT_CITY)

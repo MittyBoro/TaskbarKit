@@ -2,6 +2,13 @@ use std::os::windows::ffi::OsStrExt;
 use std::{fs, io, path::PathBuf};
 use windows_sys::Win32::Storage::FileSystem::CopyFileW;
 
+pub fn dir() -> io::Result<PathBuf> {
+    Ok(
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
+            .join("TaskbarKit"),
+    )
+}
+
 // Copy only known settings. CopyFileW with fail-if-exists preserves newer settings
 // and lets another launch safely resume an interrupted migration.
 pub fn migrate() -> io::Result<()> {

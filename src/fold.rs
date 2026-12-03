@@ -1,5 +1,67 @@
-use crate::{taskbar::Layout, widgets::Tile};
-use std::{collections::BTreeSet, time::Instant};
+use crate::{
+    taskbar::Layout,
+    widgets::{Settings, Tile, Widget},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+    time::Instant,
+};
+
+pub const FILE_NAME: &str = "folds.json";
+pub type Screens = BTreeMap<String, ScreenFolds>;
+
+pub fn load(dir: &Path, settings: &Settings) -> Screens {
+    let saved: BTreeMap<String, BTreeSet<u64>> = fs::read(dir.join(FILE_NAME))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut screens = saved
+        .into_iter()
+        .map(|(key, folded)| {
+            (
+                key,
+                ScreenFolds {
+                    folded,
+                    motion: None,
+                },
+            )
+        })
+        .collect();
+    if reconcile(&mut screens, settings) {
+        let _ = save(dir, &screens);
+    }
+    screens
+}
+
+pub fn save(dir: &Path, screens: &Screens) -> io::Result<()> {
+    let saved: BTreeMap<_, _> = screens
+        .iter()
+        .filter(|(_, s)| !s.folded.is_empty())
+        .map(|(key, s)| (key, &s.folded))
+        .collect();
+    fs::create_dir_all(dir)?;
+    let temp = dir.join("folds.tmp");
+    fs::write(&temp, serde_json::to_vec(&saved)?)?;
+    fs::rename(temp, dir.join(FILE_NAME))
+}
+
+pub fn reconcile(screens: &mut Screens, settings: &Settings) -> bool {
+    let mut changed = false;
+    for screen in screens.values_mut() {
+        let before = screen.folded.len();
+        screen.folded.retain(|id| {
+            settings
+                .entries
+                .iter()
+                .any(|e| e.enabled && e.widget == Widget::Fold && e.id == *id)
+        });
+        changed |= screen.folded.len() != before;
+        screen.motion = None;
+    }
+    changed
+}
 
 #[derive(Default)]
 pub struct ScreenFolds {
@@ -124,6 +186,39 @@ mod tests {
         widgets::{Preferences, Slot},
     };
     use std::time::Duration;
+
+    #[test]
+    fn restart_restores_each_monitors_last_click_without_resuming_animation() {
+        let dir = std::env::temp_dir().join(format!("taskbarkit-fold-test-{}", std::process::id()));
+        let mut settings = Settings::default();
+        let outer = settings.add("fold", None, 0).unwrap();
+        let inner = settings.add("fold", None, 0).unwrap();
+        let mut screens = load(&dir, &settings);
+        assert!(screens.is_empty());
+        let now = Instant::now();
+        let primary = screens.entry("primary".into()).or_default();
+        primary.toggle(inner, true, now);
+        primary.toggle(outer, true, now);
+        let secondary = screens.entry("secondary".into()).or_default();
+        secondary.toggle(outer, true, now);
+        secondary.toggle(outer, true, now);
+        save(&dir, &screens).unwrap();
+
+        let mut restored = load(&dir, &settings);
+        assert_eq!(restored["primary"].folded, BTreeSet::from([outer, inner]));
+        assert!(restored["primary"].motion.is_none());
+        assert!(!restored.contains_key("secondary"));
+        settings.entries.retain(|entry| entry.id != inner);
+        restored
+            .get_mut("primary")
+            .unwrap()
+            .toggle(outer, false, now);
+        save(&dir, &restored).unwrap();
+        assert!(load(&dir, &settings)["primary"].folded.is_empty());
+        assert!(load(&dir, &settings).is_empty());
+        fs::remove_file(dir.join(FILE_NAME)).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn mirrored_panel_can_be_opened_while_the_other_display_is_still_closing() {
