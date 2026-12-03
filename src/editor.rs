@@ -208,9 +208,9 @@ fn card(
     }
     let glyph = match widget {
         Widget::Network => entry.source.glyph(),
-        Widget::Hardware => match entry.prefs.key(Field::Reading) {
-            "temperature" => "\u{e9ca}",
-            _ if matches!(entry.prefs.key(Field::Component), "ssd" | "hdd") => "\u{eda2}",
+        Widget::Hardware => match entry.prefs.key(Field::Component) {
+            "ssd" | "hdd" => hardware::DRIVE_GLYPH,
+            _ if entry.prefs.key(Field::Reading) == "temperature" => "\u{e9ca}",
             _ => "\u{e9d2}",
         },
         _ => widget.glyph(),

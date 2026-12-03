@@ -715,7 +715,7 @@ impl Reading {
                     "cpu" => Mark::Hardware(HardwareIcon::Cpu),
                     "gpu" | "vram" => Mark::Hardware(HardwareIcon::Gpu),
                     "ram" => Mark::Hardware(HardwareIcon::Memory),
-                    _ => Mark::Glyph("\u{eda2}"),
+                    _ => Mark::Glyph(crate::hardware::DRIVE_GLYPH),
                 };
                 let value = sensors.reading(e, cpu, storage);
                 let tip = if let Some(disk) = storage.disk(e) {
@@ -2017,6 +2017,53 @@ mod tests {
                 SelectObject(dc, previous);
                 DeleteObject(bitmap);
                 DeleteDC(dc);
+            }
+        }
+    }
+
+    #[test]
+    fn disk_types_render_the_same_drive_icon() {
+        use crate::widgets::Slot;
+        let mut settings = Settings::default();
+        settings.entries.clear();
+        let ssd = settings.add("ssd", Some("ratio"), 0).unwrap();
+        let hdd = settings.add("hdd", Some("ratio"), 0).unwrap();
+        for slot in [Slot::Upper, Slot::Lower, Slot::Full] {
+            for id in [ssd, hdd] {
+                settings.place(id, 0, slot, None, None).unwrap();
+            }
+            for value in ["1 TB", "999.9/1000 GB"] {
+                let readings: Vec<_> = settings
+                    .entries
+                    .iter()
+                    .map(|&entry| {
+                        let mut reading = Reading::new(
+                            entry,
+                            &Weather::default(),
+                            &Speed::default(),
+                            Sensors::default(),
+                            None,
+                            &Storage::default(),
+                        );
+                        reading.lines[0] = value.into();
+                        reading
+                    })
+                    .collect();
+                for dpi in [96, 120, 144] {
+                    for light in [true, false] {
+                        let images = Preview {
+                            hidden: Default::default(),
+                            devices: vec![],
+                            readings: readings.clone(),
+                            dpi,
+                            light,
+                        }
+                        .images(&settings);
+                        assert_eq!(images[0]["width"], images[1]["width"]);
+                        assert!(images[0]["pixels"].is_array());
+                        assert_eq!(images[0]["pixels"], images[1]["pixels"]);
+                    }
+                }
             }
         }
     }

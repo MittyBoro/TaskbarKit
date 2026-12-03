@@ -77,7 +77,7 @@ Choose **CPU**, **GPU**, **RAM**, **VRAM**, **SSD** or **HDD** from **Add widget
 | VRAM | Dedicated NVIDIA memory in use | Used and total dedicated memory | Separate memory sensor when provided by NVML |
 | SSD and HDD | Occupied space on the selected disk’s volumes | Used and total space across accessible formatted volumes | Storage reliability counter when provided by Windows |
 
-For storage, choose the first available drive of the selected type or pin a specific drive. The list refreshes after Windows is polled. Capacity figures use 1 GB = 1024³ bytes. An actual zero is shown as a number and a missing reading as a dash.
+For storage, choose the first available drive of the selected type or pin a specific drive. SSDs and HDDs share the same drive icon. The list refreshes after Windows is polled. When total capacity exceeds 1000 GB, both used and total space appear in TB (1 GB = 1024³ bytes, 1 TB = 1024 GB). For example, 512 GB used on a 2 TB drive appears as `0.5 TB` or `0.5/2 TB`. An actual zero is shown as a number and a missing reading as a dash.
 
 ## Device data sources
 

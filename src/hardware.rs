@@ -37,6 +37,7 @@ use windows_sys::{
 
 pub const CPU_SAMPLE: u32 = WM_APP + 3;
 const GIB: u64 = 1 << 30;
+pub const DRIVE_GLYPH: &str = "\u{eda2}";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Gpu {
@@ -60,7 +61,7 @@ pub struct Sensors {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Usage {
     used_percent: Option<u8>,
-    used_tenths: u64,
+    used: DisplaySize,
     capacity: Option<u64>,
 }
 
@@ -69,13 +70,41 @@ impl Usage {
         Self {
             used_percent: (usable > 0 && used <= usable)
                 .then(|| (100.0 * used as f64 / usable as f64).round() as u8),
-            used_tenths: (used as f64 * 10.0 / GIB as f64).round() as u64,
+            used: DisplaySize::new(used, capacity.unwrap_or(used) > 1000 * GIB),
             capacity,
         }
     }
 }
 
-fn gib_label(tenths: u64) -> String {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DisplaySize {
+    tenths: u64,
+    terabytes: bool,
+}
+
+impl DisplaySize {
+    fn new(bytes: u64, terabytes: bool) -> Self {
+        let unit = if terabytes { 1024 * GIB } else { GIB };
+        Self {
+            tenths: (bytes / unit) * 10 + ((bytes % unit) * 10 + unit / 2) / unit,
+            terabytes,
+        }
+    }
+
+    fn unit(self) -> &'static str {
+        if self.terabytes {
+            crate::language::pick("TB", "ТБ")
+        } else {
+            crate::language::pick("GB", "ГБ")
+        }
+    }
+
+    fn label(self) -> String {
+        format!("{} {}", decimal_label(self.tenths), self.unit())
+    }
+}
+
+fn decimal_label(tenths: u64) -> String {
     if tenths % 10 == 0 {
         (tenths / 10).to_string()
     } else {
@@ -92,23 +121,17 @@ pub fn memory_label(sample: Option<Usage>) -> String {
     let Some(sample) = sample else {
         return "—".into();
     };
-    let capacity = sample.capacity.map_or_else(
-        || "—".into(),
-        |n| {
-            let gib = n as f64 / GIB as f64;
-            // The driver can reserve a few MiB of a board's nominal capacity.
-            if gib >= 1.0 && (gib - gib.round()).abs() < 0.1 {
-                format!("{gib:.0}")
-            } else {
-                gib_label((gib * 10.0).round() as u64)
-            }
-        },
-    );
-    format!(
-        "{}/{capacity} {}",
-        gib_label(sample.used_tenths),
-        crate::language::pick("GB", "ГБ")
-    )
+    let used = sample.used;
+    let Some(bytes) = sample.capacity else {
+        return format!("{}/— {}", decimal_label(used.tenths), used.unit());
+    };
+    let mut total = DisplaySize::new(bytes, used.terabytes);
+    let gib = bytes as f64 / GIB as f64;
+    // The driver can reserve a few MiB of a board's nominal capacity.
+    if !total.terabytes && gib >= 1.0 && (gib - gib.round()).abs() < 0.1 {
+        total.tenths = gib.round() as u64 * 10;
+    }
+    format!("{}/{}", decimal_label(used.tenths), total.label())
 }
 
 pub fn percent(value: Option<u8>) -> String {
@@ -164,16 +187,7 @@ impl Sensors {
         match metric {
             "temperature" => degrees(temp),
             "percent" => percent(usage.and_then(|u| u.used_percent)),
-            "current" => usage.map_or_else(
-                || "—".into(),
-                |u| {
-                    format!(
-                        "{} {}",
-                        gib_label(u.used_tenths),
-                        crate::language::pick("GB", "ГБ")
-                    )
-                },
-            ),
+            "current" => usage.map_or_else(|| "—".into(), |u| u.used.label()),
             _ => memory_label(usage),
         }
     }
@@ -829,6 +843,21 @@ mod tests {
         );
         assert_eq!(memory_label(Some(Usage::new(0, None, 0))), "0/— GB");
         assert_eq!(memory_label(None), "—");
+    }
+
+    #[test]
+    fn total_capacity_selects_the_unit_for_both_readings() {
+        let threshold = 1000 * GIB;
+        for (used, total, current, ratio) in [
+            (750 * GIB, threshold, "750 GB", "750/1000 GB"),
+            (750 * GIB, threshold + 1, "0.7 TB", "0.7/1 TB"),
+            (0, 2048 * GIB, "0 TB", "0/2 TB"),
+            (1536 * GIB, 2048 * GIB, "1.5 TB", "1.5/2 TB"),
+        ] {
+            let usage = Usage::new(used, Some(total), total);
+            assert_eq!(usage.used.label(), current);
+            assert_eq!(memory_label(Some(usage)), ratio);
+        }
     }
     #[test]
     fn readings_keep_zero_missing_and_capacity_independent() {

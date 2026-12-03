@@ -98,6 +98,8 @@ pub fn label(text: &str) -> &str {
         "Занято / всего, ГБ" => "Used / total, GB",
         "Занято, %" => "Used, %",
         "Занято, ГБ" => "Used, GB",
+        "Занятый объём" => "Used space",
+        "Занято / всего" => "Used / total",
         "Значки и проценты" => "Icons and percentages",
         "Только значки" => "Icons only",
         "Иконка с зарядом" => "Battery fill",
