@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod backup;
 mod devices;
 mod editor;
 mod hardware;

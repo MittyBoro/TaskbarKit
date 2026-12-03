@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.Windows.Storage.Pickers;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Graphics;
@@ -76,9 +77,13 @@ public sealed partial class MainWindow : Window
     }
 
     private void ShowError(string message)
+        => ShowNotice(message, InfoBarSeverity.Error);
+
+    private void ShowNotice(string message, InfoBarSeverity severity)
     {
         if (closed) return;
         Notice.Message = message;
+        Notice.Severity = severity;
         Notice.IsOpen = true;
     }
 
@@ -87,6 +92,7 @@ public sealed partial class MainWindow : Window
         try
         {
             if (command.Op == "move") selected = command.Key;
+            if (command.Op != "refresh") Notice.IsOpen = false;
             session.Send(command);
         }
         catch (IOException e) { ShowError(e.Message); }
@@ -109,6 +115,9 @@ public sealed partial class MainWindow : Window
         Heading.Text = Strings.Pick("Taskbar", "Панель задач");
         HelpText.Text = Strings.Pick("Drag a widget panel on the map. Move Start and apps to the left or center.", "Перетащите панель виджетов на схеме. Блок «Пуск и приложения» можно переместить влево или в центр.");
         AddPanel.Content = Strings.Pick("Add panel", "Добавить панель");
+        SettingsMenu.Content = Strings.Pick("Settings", "Настройки");
+        ImportSettings.Text = Strings.Pick("Import JSON…", "Импортировать JSON…");
+        ExportSettings.Text = Strings.Pick("Export JSON…", "Экспортировать JSON…");
         Sensors.Content = Strings.Pick("Set up sensor access", "Настроить доступ к датчикам");
         Startup.Content = Strings.Pick("Start TaskbarKit when I sign in", "Запускать TaskbarKit при входе в Windows");
     }
@@ -134,8 +143,9 @@ public sealed partial class MainWindow : Window
         bool topology = languageChanged || previous == null || !previous.Monitors.SequenceEqual(next.Monitors) || previous.Start != next.Start
             || !previous.Panels.Select(PanelSignature).SequenceEqual(next.Panels.Select(PanelSignature));
         bool rebuild = topology || previous == null || !previous.Library.SequenceEqual(next.Library)
-            || !previous.Cards.Select(c => (c.Key,c.Panel,c.Slot)).SequenceEqual(next.Cards.Select(c => (c.Key,c.Panel,c.Slot)));
+            || !previous.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer)).SequenceEqual(next.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer)));
         state = next;
+        if (previous == null) SettingsMenu.IsEnabled = true;
         LanguagePicker.SelectedIndex = Array.IndexOf(languageKeys, next.Language);
         if (rebuild)
         {
@@ -155,7 +165,69 @@ public sealed partial class MainWindow : Window
         Startup.IsEnabled = next.Startup.HasValue;
         Startup.IsChecked = next.Startup;
         if (next.Error != null) ShowError(next.Error);
-        else Notice.IsOpen = false;
+        else if (next.Message != null) ShowNotice(next.Message, InfoBarSeverity.Success);
+        else if (Notice.Severity == InfoBarSeverity.Error) Notice.IsOpen = false;
+    }
+
+    private async void OnImportSettings(object sender, RoutedEventArgs args) => await TransferSettings(importing: true);
+
+    private async void OnExportSettings(object sender, RoutedEventArgs args) => await TransferSettings(importing: false);
+
+    private async Task TransferSettings(bool importing)
+    {
+        SettingsMenu.IsEnabled = false;
+        try
+        {
+            string folder = await Task.Run(() =>
+            {
+                string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify);
+                if (string.IsNullOrEmpty(documents))
+                    throw new IOException(Strings.Pick("The Documents folder is unavailable.", "Папка «Документы» недоступна."));
+                return Directory.CreateDirectory(Path.Combine(documents, "TaskbarKit")).FullName;
+            });
+            if (closed) return;
+
+            if (importing)
+            {
+                var picker = new FileOpenPicker(AppWindow.Id)
+                {
+                    SuggestedFolder = folder,
+                    Title = Strings.Pick("Import settings", "Импорт настроек")
+                };
+                picker.FileTypeFilter.Add(".json");
+                var file = await picker.PickSingleFileAsync();
+                if (closed || file == null) return;
+                var dialog = new ContentDialog
+                {
+                    XamlRoot = Page.XamlRoot,
+                    Title = Strings.Pick("Import settings?", "Импортировать настройки?"),
+                    Content = Strings.Pick("The file will replace your layout, language, device settings, and weather city.",
+                        "Файл заменит раскладку, язык, настройки устройств и город для погоды."),
+                    PrimaryButtonText = Strings.Pick("Import", "Импортировать"),
+                    CloseButtonText = Strings.Pick("Cancel", "Отмена"),
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (await dialog.ShowAsync() == ContentDialogResult.Primary && !closed)
+                    Send(new Edit("import-settings", Value: file.Path));
+            }
+            else
+            {
+                var picker = new FileSavePicker(AppWindow.Id)
+                {
+                    SuggestedFolder = folder,
+                    SuggestedFileName = "TaskbarKit-settings",
+                    DefaultFileExtension = ".json",
+                    ShowOverwritePrompt = true,
+                    Title = Strings.Pick("Export settings", "Экспорт настроек")
+                };
+                // C#/WinRT's AOT generator needs the concrete list at this call site.
+                picker.FileTypeChoices.Add("JSON", new List<string> { ".json" });
+                var file = await picker.PickSaveFileAsync();
+                if (!closed && file != null) Send(new Edit("export-settings", Value: file.Path));
+            }
+        }
+        catch (Exception e) { ShowError(e.Message); }
+        finally { if (!closed) SettingsMenu.IsEnabled = true; }
     }
 
     private static string PanelSignature(PanelOptions p) => $"{p.Id}|{p.Name}|{p.Right}|{p.Align}|{p.Scope}|{string.Join(";",p.Screens)}";

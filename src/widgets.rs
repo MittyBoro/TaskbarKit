@@ -1,5 +1,6 @@
 mod legacy;
 use crate::network::{ROW_KEYS, Source as NetworkSource};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, io, path::PathBuf};
 
@@ -872,7 +873,7 @@ impl Settings {
             selections,
         }
     }
-    fn encode(&self) -> String {
+    pub(crate) fn encode(&self) -> String {
         use std::fmt::Write;
         let mut text = String::from("layout 2\n");
         writeln!(text, "language {}", self.language.key()).unwrap();
@@ -947,6 +948,120 @@ impl Settings {
         let temp = path.with_extension("tmp");
         fs::write(&temp, self.encode())?;
         fs::rename(temp, path)
+    }
+    pub fn to_json(&self) -> Value {
+        let panels: Vec<_> = self
+            .panels
+            .iter()
+            .map(|p| {
+                json!({"id": p.id, "name": p.name, "right": p.right,
+                       "alignment": p.align.key(), "monitors": p.monitors.json()})
+            })
+            .collect();
+        let widgets: Vec<_> = self
+            .entries
+            .iter()
+            .map(|e| {
+                let options: BTreeMap<_, _> = e
+                    .fields()
+                    .into_iter()
+                    .map(|f| (f.key(), e.prefs.key(f)))
+                    .collect();
+                let mut widget = json!({"id": e.id, "type": e.widget.key(), "panel": e.panel,
+                                        "slot": e.slot.key(), "enabled": e.enabled, "options": options});
+                if e.widget == Widget::Network {
+                    widget["source"] = e.source.key().into();
+                }
+                if let Some(disk) = e.disk {
+                    widget["disk"] = disk.to_string().into();
+                }
+                if let Some(selection) = self.selections.get(&e.id) {
+                    widget["devices"] = json!(selection);
+                }
+                widget
+            })
+            .collect();
+        json!({"language": self.language.key(), "panels": panels, "widgets": widgets})
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let language = crate::language::Preference::parse(value["language"].as_str()?)?;
+        let mut panel_ids = BTreeSet::new();
+        let mut panels = Vec::new();
+        for panel in value["panels"].as_array()? {
+            let id = i32::try_from(panel["id"].as_u64()?).ok()? as usize;
+            if !panel_ids.insert(id) {
+                return None;
+            }
+            panels.push(Panel {
+                id,
+                name: serde_json::from_value(panel["name"].clone()).ok()?,
+                right: panel["right"].as_bool()?,
+                align: Align::parse(panel["alignment"].as_str()?)?,
+                monitors: Monitors::parse(&panel["monitors"])?,
+            });
+        }
+        let mut widget_ids = BTreeSet::new();
+        let mut selections = BTreeMap::new();
+        let mut entries = Vec::new();
+        for widget in value["widgets"].as_array()? {
+            let id = widget["id"].as_u64()?;
+            let panel = usize::try_from(widget["panel"].as_u64()?).ok()?;
+            if id == 0 || !widget_ids.insert(id) || !panel_ids.contains(&panel) {
+                return None;
+            }
+            let kind = Widget::parse(widget["type"].as_str()?)?;
+            let mut entry = Entry {
+                id,
+                panel,
+                widget: kind,
+                enabled: widget["enabled"].as_bool()?,
+                slot: Slot::Full,
+                prefs: Preferences::default(),
+                source: NetworkSource::DEFAULTS[1],
+                disk: None,
+            };
+            for (key, value) in widget["options"].as_object()? {
+                let field = Field::ALL.into_iter().find(|f| f.key() == key)?;
+                let value = value.as_str()?;
+                let index = field.choices().iter().position(|&(k, _)| k == value)?;
+                entry.prefs.set(field, index);
+            }
+            let slot = Slot::parse(widget["slot"].as_str()?)?;
+            if kind.full_height_only() && slot != Slot::Full {
+                return None;
+            }
+            entry.set_slot(slot);
+            if kind == Widget::Network {
+                entry.source = NetworkSource::parse(widget["source"].as_str()?)?;
+            }
+            if let Some(disk) = widget.get("disk") {
+                entry.disk = Some(disk.as_str()?.parse().ok()?);
+            }
+            if let Some(devices) = widget.get("devices") {
+                if kind != Widget::Batteries {
+                    return None;
+                }
+                selections.insert(id, serde_json::from_value(devices.clone()).ok()?);
+            }
+            entries.push(entry);
+        }
+        entries.sort_by_key(|e| e.panel);
+        for (index, entry) in entries.iter().enumerate() {
+            if entry.slot == Slot::Joined
+                && !index.checked_sub(1).is_some_and(|previous| {
+                    entries[previous].panel == entry.panel && entries[previous].slot == Slot::Upper
+                })
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            language,
+            panels,
+            entries,
+            selections,
+        })
     }
     pub fn remove(&mut self, index: usize) -> Entry {
         let e = self.entries.remove(index);
@@ -1275,6 +1390,8 @@ mod tests {
         let initial = Settings::decode(old);
         let s = Settings::decode(&initial.encode());
         assert_eq!(initial.encode(), s.encode());
+        let imported = Settings::from_json(&s.to_json()).unwrap();
+        assert_eq!(s.encode(), imported.encode());
         assert_eq!(s.entries.len(), 10);
         assert_eq!(s.entries[0].prefs.weather(), ("yandex", 15));
         assert_eq!(s.entries[1].source.key(), "ethernet");

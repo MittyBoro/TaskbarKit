@@ -9,7 +9,7 @@ use std::{
 };
 
 const YANDEX_WEATHER: &str = "https://yandex.ru/pogoda/ru";
-const DEFAULT_CITY: &str = "Тамбов";
+pub(crate) const DEFAULT_CITY: &str = "Тамбов";
 use crate::widgets::Settings;
 const RETRY: Duration = Duration::from_secs(2 * 60);
 
@@ -34,6 +34,13 @@ impl Default for Weather {
     }
 }
 
+pub(crate) fn parse_city(raw: &str) -> Option<&str> {
+    raw.trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+}
+
 fn city_name() -> String {
     let path = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -41,12 +48,7 @@ fn city_name() -> String {
     if let Some(path) = path {
         match fs::read_to_string(&path) {
             Ok(raw) => {
-                if let Some(city) = raw
-                    .trim_start_matches('\u{feff}')
-                    .lines()
-                    .map(str::trim)
-                    .find(|s| !s.is_empty())
-                {
+                if let Some(city) = parse_city(&raw) {
                     return city.to_owned();
                 }
             }

@@ -20,7 +20,17 @@
             <ComboBoxItem Content="English"/>
             <ComboBoxItem Content="Русский"/>
           </ComboBox>
-          <Button x:Name="AddPanel" HorizontalAlignment="Right" Click="OnAddPanel"/>
+          <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="8">
+            <DropDownButton x:Name="SettingsMenu" IsEnabled="False">
+              <DropDownButton.Flyout>
+                <MenuFlyout>
+                  <MenuFlyoutItem x:Name="ImportSettings" Click="OnImportSettings"/>
+                  <MenuFlyoutItem x:Name="ExportSettings" Click="OnExportSettings"/>
+                </MenuFlyout>
+              </DropDownButton.Flyout>
+            </DropDownButton>
+            <Button x:Name="AddPanel" Click="OnAddPanel"/>
+          </StackPanel>
         </Grid>
         <Border Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="6">
           <Grid MinHeight="52" ColumnSpacing="8">

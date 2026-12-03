@@ -1,13 +1,18 @@
 use crate::{
+    backup::{self, Backup},
     hardware,
     paint::Preview,
     startup,
     widgets::{Entry, Field, Settings, Slot, Widget},
 };
-use crate::{network, order::DeviceOption};
+use crate::{
+    network,
+    order::{DeviceOption, Order},
+};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, BufWriter, Write},
+    path::Path,
     process::{Child, Command, Stdio},
     ptr::{null, null_mut},
     sync::atomic::{AtomicU32, Ordering},
@@ -62,7 +67,13 @@ pub struct DeviceRequest {
     )>,
 }
 
-pub fn open(requests: Sender<DeviceRequest>) {
+pub enum Request {
+    Preview(DeviceRequest),
+    ExportOrder(Sender<Order>),
+    Import(Box<Backup>, Sender<io::Result<()>>),
+}
+
+pub fn open(requests: Sender<Request>) {
     let pid = EDITOR_PID.load(Ordering::Acquire);
     if pid != 0 {
         unsafe {
@@ -216,6 +227,7 @@ fn snapshot(
     storage: &hardware::Storage,
     preview: &Preview,
     error: Option<String>,
+    message: Option<&str>,
 ) -> Value {
     let selected: Vec<_> = s
         .entries
@@ -252,7 +264,7 @@ fn snapshot(
             json!({"key":key,"label":if i==0 {format!("{label} · {}", crate::language::pick("primary","основной"))} else {label}})
         })
         .collect();
-    json!({"language":s.language.key(),"locale":crate::language::pick("en","ru"),"monitors":monitors,"start":crate::taskbar::start_alignment().ok(),"panels":s.panels.iter().map(|p|json!({"id":p.id,"name":p.name,"right":p.right,"scope":p.monitors.json().as_str().unwrap_or("selected"),"screens":match &p.monitors {crate::widgets::Monitors::Selected(ids)=>ids.iter().cloned().collect::<Vec<_>>(),_=>vec![]},"align":p.align.key()})).collect::<Vec<_>>(),"cards":cards,"library":library,"startup":startup.ok(),"error":error})
+    json!({"language":s.language.key(),"locale":crate::language::pick("en","ru"),"monitors":monitors,"start":crate::taskbar::start_alignment().ok(),"panels":s.panels.iter().map(|p|json!({"id":p.id,"name":p.name,"right":p.right,"scope":p.monitors.json().as_str().unwrap_or("selected"),"screens":match &p.monitors {crate::widgets::Monitors::Selected(ids)=>ids.iter().cloned().collect::<Vec<_>>(),_=>vec![]},"align":p.align.key()})).collect::<Vec<_>>(),"cards":cards,"library":library,"startup":startup.ok(),"error":error,"message":message})
 }
 
 fn panel_id(cmd: &Value) -> io::Result<usize> {
@@ -435,33 +447,98 @@ fn notify_reload() {
     }
 }
 
-fn communicate(child: &mut Child, requests: Sender<DeviceRequest>) -> io::Result<()> {
+fn transfer(
+    requests: &Sender<Request>,
+    settings: &mut Settings,
+    cmd: &Value,
+    importing: bool,
+) -> io::Result<&'static str> {
+    use crate::language::pick;
+    let path = cmd["value"]
+        .as_str()
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| {
+            io::Error::other(pick(
+                "No settings file selected.",
+                "Не выбран файл настроек.",
+            ))
+        })?;
+    let result = if importing {
+        (|| {
+            let backup = Backup::read(path)?;
+            let next = backup.settings.clone();
+            let (reply, result) = mpsc::channel();
+            requests
+                .send(Request::Import(Box::new(backup), reply))
+                .map_err(io::Error::other)?;
+            result.recv().map_err(io::Error::other)??;
+            *settings = next;
+            Ok(pick("Settings imported.", "Настройки импортированы."))
+        })()
+    } else {
+        (|| {
+            let (reply, result) = mpsc::channel();
+            requests
+                .send(Request::ExportOrder(reply))
+                .map_err(io::Error::other)?;
+            let order = result.recv().map_err(io::Error::other)?;
+            backup::export(path, settings, &order)?;
+            Ok(pick("Settings exported.", "Настройки экспортированы."))
+        })()
+    };
+    result.map_err(|error: io::Error| {
+        let title = if importing {
+            pick(
+                "Could not import settings.",
+                "Не удалось импортировать настройки.",
+            )
+        } else {
+            pick(
+                "Could not export settings.",
+                "Не удалось экспортировать настройки.",
+            )
+        };
+        io::Error::other(format!("{title} {error}"))
+    })
+}
+
+fn communicate(child: &mut Child, requests: Sender<Request>) -> io::Result<()> {
     let mut output = BufWriter::new(child.stdin.take().unwrap());
     let mut state = Settings::load();
     let send = |out: &mut BufWriter<std::process::ChildStdin>,
                 state: &Settings,
                 edit,
-                error: Option<String>| {
+                error: Option<String>,
+                message: Option<&str>| {
         let (reply, result) = mpsc::channel();
         requests
-            .send(DeviceRequest {
+            .send(Request::Preview(DeviceRequest {
                 entries: state.entries.clone(),
                 edit,
                 reply,
-            })
+            }))
             .map_err(io::Error::other)?;
         let (devices, storage, preview, order_error) = result.recv().map_err(io::Error::other)?;
         serde_json::to_writer(
             &mut *out,
-            &snapshot(state, &devices, &storage, &preview, error.or(order_error)),
+            &snapshot(
+                state,
+                &devices,
+                &storage,
+                &preview,
+                error.or(order_error),
+                message,
+            ),
         )?;
         out.write_all(b"\n")?;
         out.flush()
     };
-    send(&mut output, &state, None, None)?;
+    send(&mut output, &state, None, None, None)?;
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {
         let mut next = state.clone();
         let mut edit = None;
+        let mut message = None;
         let result = serde_json::from_str::<Value>(&line?)
             .map_err(io::Error::other)
             .and_then(|cmd| {
@@ -474,6 +551,15 @@ fn communicate(child: &mut Child, requests: Sender<DeviceRequest>) -> io::Result
                     })
                 };
                 edit = match cmd["op"].as_str() {
+                    Some("import-settings" | "export-settings") => {
+                        message = Some(transfer(
+                            &requests,
+                            &mut next,
+                            &cmd,
+                            cmd["op"] == "import-settings",
+                        )?);
+                        return Ok(());
+                    }
                     Some("move-device") => Some(DeviceEdit::Move(key("key")?, key("target")?)),
                     Some("show-device")
                         if cmd["target"]
@@ -507,7 +593,7 @@ fn communicate(child: &mut Child, requests: Sender<DeviceRequest>) -> io::Result
             }
             Err(e) => Some(e.to_string()),
         };
-        send(&mut output, &state, edit, error)?;
+        send(&mut output, &state, edit, error, message)?;
     }
     Ok(())
 }

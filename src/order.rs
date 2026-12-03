@@ -1,7 +1,8 @@
 use crate::devices::Device;
+use serde_json::{Value, json};
 use std::{fs, io, path::PathBuf};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Order {
     entries: Vec<Entry>,
     dirty: bool,
@@ -13,6 +14,7 @@ pub struct DeviceOption {
     pub visible: bool,
 }
 
+#[derive(Clone)]
 struct Entry {
     id: String,
     hidden_name: Option<String>,
@@ -72,7 +74,7 @@ impl Order {
         }
     }
 
-    fn encode(&self) -> String {
+    pub(crate) fn encode(&self) -> String {
         self.entries
             .iter()
             .map(|e| match &e.hidden_name {
@@ -81,6 +83,50 @@ impl Order {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    pub fn to_json(&self) -> Value {
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let name = entry
+                    .hidden_name
+                    .as_ref()
+                    .map(|name| name.replace(['\t', '\n', '\r'], " "));
+                json!({"id": entry.id, "hiddenName": name})
+            })
+            .collect();
+        entries.into()
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let mut entries = Vec::new();
+        for item in value.as_array()? {
+            let id = item["id"].as_str()?;
+            if id.is_empty()
+                || id.contains(['\n', '\r'])
+                || id.starts_with('!') && id.contains('\t')
+            {
+                return None;
+            }
+            let hidden_name: Option<String> =
+                serde_json::from_value(item["hiddenName"].clone()).ok()?;
+            if hidden_name
+                .as_ref()
+                .is_some_and(|name| name.contains(['\t', '\n', '\r']))
+            {
+                return None;
+            }
+            entries.push(Entry {
+                id: id.into(),
+                hidden_name,
+            });
+        }
+        Some(Self {
+            entries,
+            dirty: false,
+        })
     }
 
     pub fn device_options(&self, connected: &[Device]) -> Vec<DeviceOption> {

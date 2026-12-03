@@ -88,8 +88,8 @@ impl ZoneWindow {
 }
 struct State {
     updates: Receiver<Update>,
-    editor_requests: Receiver<editor::DeviceRequest>,
-    editor_sender: Sender<editor::DeviceRequest>,
+    editor_requests: Receiver<editor::Request>,
+    editor_sender: Sender<editor::Request>,
     refresh: Sender<()>,
     weather_refresh: [Sender<()>; 2],
     storage_refresh: Sender<()>,
@@ -124,13 +124,45 @@ struct State {
     menu_pending: bool,
 }
 impl State {
-    fn refresh_language(&mut self) {
+    fn refresh_weather(&mut self) {
         self.weather = Default::default();
         for refresh in &self.weather_refresh {
             let _ = refresh.send(());
         }
+    }
+
+    fn refresh_language(&mut self) {
+        self.refresh_weather();
         let _ = self.refresh.send(());
         notification(self.controller, NIM_MODIFY);
+        self.repaint = true;
+    }
+
+    fn apply_widgets(&mut self, value: Settings, imported: bool) {
+        if self.widgets.language != value.language {
+            self.refresh_language();
+        } else if imported {
+            self.refresh_weather();
+        } else {
+            for (index, provider) in ["yandex", "open-meteo"].into_iter().enumerate() {
+                if self.widgets.weather_interval(provider) != value.weather_interval(provider) {
+                    let _ = self.weather_refresh[index].send(());
+                }
+            }
+        }
+        if needs_storage(&value) && !needs_storage(&self.widgets) {
+            let _ = self.storage_refresh.send(());
+        }
+        let music = needs_music(&value);
+        if music != needs_music(&self.widgets) {
+            let _ = self.music_requests.send(music::Request::Enable(music));
+            if !music {
+                self.music = None;
+            }
+        }
+        self.music_scroll_start = Instant::now();
+        self.widgets = value;
+        self.update_visible();
         self.repaint = true;
     }
 
@@ -628,6 +660,25 @@ fn tick(hwnd: HWND) {
             }
         }
         while let Ok(request) = s.editor_requests.try_recv() {
+            let request = match request {
+                editor::Request::Preview(request) => request,
+                editor::Request::ExportOrder(reply) => {
+                    let _ = reply.send(s.order.clone());
+                    continue;
+                }
+                editor::Request::Import(backup, reply) => {
+                    let result = backup.install();
+                    if result.is_ok() {
+                        s.order = backup.order;
+                        backup.settings.language.activate();
+                        s.apply_widgets(backup.settings, true);
+                        redraw = true;
+                        title_changed = true;
+                    }
+                    let _ = reply.send(result);
+                    continue;
+                }
+            };
             let mut error = None;
             let mut devices = s.order.device_options(&s.connected);
             if let Some(edit) = request.edit {
@@ -1462,32 +1513,10 @@ fn controller() -> Option<HWND> {
 
 fn apply_widgets(value: Settings) {
     STATE.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let s = slot.as_mut().unwrap();
-        for (index, provider) in ["yandex", "open-meteo"].into_iter().enumerate() {
-            if s.widgets.language == value.language
-                && s.widgets.weather_interval(provider) != value.weather_interval(provider)
-            {
-                let _ = s.weather_refresh[index].send(());
-            }
-        }
-        if needs_storage(&value) && !needs_storage(&s.widgets) {
-            let _ = s.storage_refresh.send(());
-        }
-        let music = needs_music(&value);
-        if music != needs_music(&s.widgets) {
-            let _ = s.music_requests.send(music::Request::Enable(music));
-            if !music {
-                s.music = None;
-            }
-        }
-        s.music_scroll_start = Instant::now();
-        if s.widgets.language != value.language {
-            s.refresh_language();
-        }
-        s.widgets = value;
-        s.update_visible();
-        s.repaint = true;
+        slot.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .apply_widgets(value, false);
     });
     if let Some(hwnd) = controller() {
         tick(hwnd);

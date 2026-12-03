@@ -14,7 +14,7 @@ internal sealed record Card(string Key, string Label, string Glyph, int Panel, b
     public bool FullHeightOnly => Battery || Spacer;
 }
 internal sealed record PanelOptions(int Id, string? Name, bool Right, string Scope, string[] Screens, string Align);
-internal sealed record Snapshot(string Language, string Locale, Choice[] Monitors, int? Start, PanelOptions[] Panels, Card[] Cards, LibraryChoice[] Library, bool? Startup, string? Error);
+internal sealed record Snapshot(string Language, string Locale, Choice[] Monitors, int? Start, PanelOptions[] Panels, Card[] Cards, LibraryChoice[] Library, bool? Startup, string? Error, string? Message);
 internal sealed record Edit(string Op, string? Key = null, string? Value = null, bool? Enabled = null, bool? Right = null, string? Before = null, string? Target = null, string? Slot = null, int? Panel = null, int[]? Order = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
