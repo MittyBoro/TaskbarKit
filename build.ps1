@@ -51,7 +51,7 @@ try {
     Get-ChildItem -LiteralPath $editor -Filter '*.pdb' -File | Remove-Item
     Copy-Item -LiteralPath (Join-Path $target 'release/TaskbarKit.exe') -Destination $stage
     $archive = Join-Path $target 'TaskbarKit-win-x64.zip'
-    Compress-Archive -LiteralPath (Join-Path $stage 'TaskbarKit.exe'),$editor -DestinationPath $archive -Force
+    Compress-Archive -LiteralPath (Join-Path $stage 'TaskbarKit.exe'),$editor,(Join-Path $PSScriptRoot 'LICENSE') -DestinationPath $archive -Force
     Write-Output $archive
 }
 finally {

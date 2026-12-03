@@ -2,6 +2,7 @@
 name = "taskbarkit"
 version = "0.2.0"
 edition = "2024"
+license = "MIT"
 description = "Индикаторы для панели задач Windows"
 
 [[bin]]

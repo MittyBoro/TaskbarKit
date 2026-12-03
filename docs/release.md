@@ -5,7 +5,7 @@
 ## Before building
 
 - Choose the release version. Check the Rust package version in [Cargo.toml](../Cargo.toml), its entry in [Cargo.lock](../Cargo.lock) and both the numeric and string EXE versions in [assets/app.rc](../assets/app.rc). Describe user-visible changes and known hardware limitations in the release notes.
-- Before the first public release, the owner should choose a license and check weather-provider terms, rights to included assets and third-party notices.
+- Check that the ZIP includes the project's MIT license. Review weather-provider terms, rights to included assets and third-party notices.
 - The source distribution contains the Rust and WinUI sources, resources, documentation, build script and both lockfiles. Review the file list. Local EXEs, extracted editors, run logs, caches and personal settings belong on the development machine.
 
 ## Build and verify the archive

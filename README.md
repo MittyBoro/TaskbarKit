@@ -45,3 +45,7 @@ Run `.\build.ps1` from PowerShell on Windows x64. The distribution is written to
 - [Development and build instructions](CONTRIBUTING.md)
 - [Project conventions](AGENTS.md)
 - [Release checklist](docs/release.md)
+
+## License
+
+TaskbarKit is distributed under the [MIT License](LICENSE). Third-party components retain their own licenses.

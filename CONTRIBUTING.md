@@ -14,6 +14,8 @@ Run the following command from the repository root. The first full build require
 
 The script builds Rust with `--release --locked`, restores the C# packages with `--locked-mode` and publishes the editor with Native AOT. It downloads the pinned .NET SDK into `target\build-tools`, checks its SHA-512 hash and keeps the .NET and NuGet caches there. Cargo uses `target\cargo-home` and intermediate editor files go into `target\winui`. [Build script and pinned versions](build.ps1).
 
+The Windows ZIP includes the repository's `LICENSE` alongside `TaskbarKit.exe` and the `Editor` folder.
+
 ## Verify a change
 
 ```powershell

@@ -14,6 +14,8 @@
 
 Скрипт собирает Rust с `--release --locked`, восстанавливает пакеты C# с `--locked-mode` и публикует редактор с Native AOT. Закреплённый .NET SDK скачивается в `target\build-tools` с проверкой SHA-512. Там же находятся кэши .NET и NuGet. Cargo использует `target\cargo-home`, промежуточные файлы редактора лежат в `target\winui`. Версии и контрольная сумма SDK приведены в [build.ps1](build.ps1).
 
+В корне ZIP для Windows лежат файл лицензии проекта `LICENSE`, `TaskbarKit.exe` и папка `Editor`.
+
 ## Проверка изменения
 
 ```powershell
