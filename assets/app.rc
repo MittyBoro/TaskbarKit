@@ -2,8 +2,8 @@
 1 24 "assets/app.manifest"
 
 1 VERSIONINFO
-FILEVERSION 0,2,1,0
-PRODUCTVERSION 0,2,1,0
+FILEVERSION 0,2,2,0
+PRODUCTVERSION 0,2,2,0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -12,11 +12,11 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "TaskbarKit\0"
-            VALUE "FileVersion", "0.2.1\0"
+            VALUE "FileVersion", "0.2.2\0"
             VALUE "InternalName", "TaskbarKit\0"
             VALUE "OriginalFilename", "TaskbarKit.exe\0"
             VALUE "ProductName", "TaskbarKit\0"
-            VALUE "ProductVersion", "0.2.1\0"
+            VALUE "ProductVersion", "0.2.2\0"
         END
     END
     BLOCK "VarFileInfo"
