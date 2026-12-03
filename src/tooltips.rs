@@ -159,11 +159,33 @@ impl Tooltips {
                     0,
                     dip(320, layout.dpi) as isize,
                 );
+                let mut add = |rect: RECT, text: &str| {
+                    if rect.left >= rect.right || rect.top >= rect.bottom {
+                        return;
+                    }
+                    let mut label: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+                    tool.uId = self.labels.len() + 1;
+                    tool.rect = rect;
+                    tool.lpszText = label.as_mut_ptr();
+                    SendMessageW(self.window, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
+                    self.labels.push(label);
+                };
                 for cell in &layout.cells {
                     let text = match cell.tile {
                         Tile::Spacer => continue,
                         Tile::Widget(n) | Tile::Compact(n, _) => {
                             let Some(r) = readings.get(n) else { continue };
+                            if let Some(music) = &r.music {
+                                let geometry = music.geometry(*cell, layout.dpi);
+                                add(geometry.track, &r.tip);
+                                for control in crate::music::Control::ALL {
+                                    add(
+                                        geometry.button(control),
+                                        control.label(music.playback().playing),
+                                    );
+                                }
+                                continue;
+                            }
                             r.tip.clone()
                         }
                         Tile::Device(n, _) => {
@@ -178,12 +200,7 @@ impl Tooltips {
                             )
                         }
                     };
-                    let mut label: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-                    tool.uId = self.labels.len() + 1;
-                    tool.rect = cell.rect();
-                    tool.lpszText = label.as_mut_ptr();
-                    SendMessageW(self.window, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
-                    self.labels.push(label);
+                    add(cell.rect(), &text);
                 }
             }
         }

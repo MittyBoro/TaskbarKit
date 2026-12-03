@@ -1,6 +1,7 @@
 use crate::{
     devices::{Apartment, Device, Reader},
     hardware::{self, Sensors},
+    music,
     network::{self, Speed},
     order::Order,
     paint,
@@ -39,6 +40,7 @@ use windows_sys::{
 
 const TRAY_EVENT: u32 = WM_APP + 1;
 const OPEN_MENU: u32 = WM_APP + 2;
+const MUSIC_SCROLL_TIMER: usize = 2;
 enum Update {
     Devices(Result<Vec<Device>, String>),
     Buttons(Vec<(isize, (i32, i32))>),
@@ -46,6 +48,7 @@ enum Update {
     Speed(Speed),
     Sensors(Sensors),
     Storage(hardware::Storage),
+    Music(Option<music::Snapshot>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone {
@@ -67,7 +70,8 @@ struct ZoneWindow {
     child: HWND,
     retry_child: Instant,
     layout: Option<Layout>,
-    hovered: Option<usize>,
+    hovered: Option<paint::Hit>,
+    scrolls_music: bool,
 }
 impl ZoneWindow {
     fn new(popup: HWND) -> Self {
@@ -78,6 +82,7 @@ impl ZoneWindow {
             retry_child: Instant::now(),
             layout: None,
             hovered: None,
+            scrolls_music: false,
         }
     }
 }
@@ -89,6 +94,10 @@ struct State {
     weather_refresh: [Sender<()>; 2],
     storage_refresh: Sender<()>,
     storage: hardware::Storage,
+    music_requests: Sender<music::Request>,
+    music: Option<music::Snapshot>,
+    music_scroll_start: Instant,
+    music_timer: bool,
     elevated_storage: Option<Instant>,
     readings: Vec<paint::Reading>,
     weather: [Weather; 2],
@@ -126,6 +135,9 @@ impl State {
     }
 
     fn reading(&self, e: crate::widgets::Entry) -> paint::Reading {
+        if e.widget == Widget::Music {
+            return paint::Reading::music(e, self.music.clone());
+        }
         paint::Reading::new(
             e,
             &self.weather[e.prefs.index(Field::Provider)],
@@ -272,8 +284,11 @@ pub fn run() -> std::io::Result<()> {
         let (editor_sender, editor_requests) = mpsc::channel();
         let (refresh, requests) = mpsc::channel();
         let (storage_refresh, storage_requests) = mpsc::channel();
+        let (music_requests, music_commands) = mpsc::channel();
         let [(first, rx_first), (second, rx_second)] = std::array::from_fn(|_| mpsc::channel());
         let weather_refresh = [first, second];
+        let widgets = Settings::load();
+        let music_enabled = needs_music(&widgets);
         STATE.with(|s| {
             *s.borrow_mut() = Some(State {
                 updates,
@@ -284,6 +299,10 @@ pub fn run() -> std::io::Result<()> {
                 weather: Default::default(),
                 readings: Vec::new(),
                 storage: Default::default(),
+                music_requests,
+                music: None,
+                music_scroll_start: Instant::now(),
+                music_timer: false,
                 elevated_storage: None,
                 storage_refresh,
                 speed: Speed::default(),
@@ -293,7 +312,7 @@ pub fn run() -> std::io::Result<()> {
                 connected: Vec::new(),
                 devices: Vec::new(),
                 order: Order::load(),
-                widgets: Settings::load(),
+                widgets,
                 press: None,
                 status: crate::language::pick("Searching for devices…", "Поиск устройств…").into(),
                 edges: Vec::new(),
@@ -329,6 +348,14 @@ pub fn run() -> std::io::Result<()> {
             .name("Network counters".into())
             .spawn(move || {
                 network::run(|speed| speed_updates.send(Update::Speed(speed)).is_ok())
+            })?;
+        let music_updates = send.clone();
+        thread::Builder::new()
+            .name("Windows media session".into())
+            .spawn(move || {
+                music::run(music_enabled, music_commands, |value| {
+                    music_updates.send(Update::Music(value)).is_ok()
+                })
             })?;
         for (index, (provider, requests)) in ["yandex", "open-meteo"]
             .into_iter()
@@ -529,6 +556,36 @@ fn tick(hwnd: HWND) {
                     }
                 }
                 Update::Buttons(edges) => s.edges = edges,
+                Update::Music(value) => {
+                    if needs_music(&s.widgets) && s.music != value {
+                        let (description_changed, details_changed) = match (&s.music, &value) {
+                            (Some(before), Some(after)) => {
+                                let description = before.id != after.id
+                                    || before.metadata.title != after.metadata.title
+                                    || before.metadata.artist != after.metadata.artist;
+                                (
+                                    description,
+                                    description
+                                        || before.metadata.cover != after.metadata.cover
+                                        || before.playback != after.playback,
+                                )
+                            }
+                            _ => (true, true),
+                        };
+                        if description_changed {
+                            s.music_scroll_start = Instant::now();
+                        }
+                        s.music = value;
+                        redraw |= details_changed;
+                        title_changed |= details_changed;
+                        metrics_changed |= s.widgets.entries.iter().any(|e| {
+                            e.enabled
+                                && e.widget == Widget::Music
+                                && !e.compact()
+                                && e.prefs.key(Field::MusicText) == "on"
+                        });
+                    }
+                }
                 Update::Weather(source, value) => {
                     if value != s.weather[source] {
                         s.weather[source] = value;
@@ -737,6 +794,7 @@ fn tick(hwnd: HWND) {
             let (bar, layout) = layouts.next().unwrap_or((null_mut(), None));
             update_zone(i, bar, layout, redraw, metrics_changed);
         }
+        sync_music_timer();
         if !tray_present && notification(hwnd, NIM_ADD) {
             STATE.with(|s| s.borrow_mut().as_mut().unwrap().notify_icon = true);
         }
@@ -825,11 +883,13 @@ fn update_zone(
             if redraw || changed || content_changed {
                 let mut pt = POINT::default();
                 GetCursorPos(&mut pt);
-                let under_pointer = (WindowFromPoint(pt) == surface)
-                    .then(|| hit(l, pt.x - l.x, pt.y - l.y))
-                    .flatten();
+                let under_pointer = WindowFromPoint(pt) == surface;
                 STATE.with(|slot| {
-                    slot.borrow_mut().as_mut().unwrap().zones[index].hovered = under_pointer
+                    let mut slot = slot.borrow_mut();
+                    let s = slot.as_mut().unwrap();
+                    s.zones[index].hovered = under_pointer
+                        .then(|| hit(l, &s.readings, pt.x - l.x, pt.y - l.y))
+                        .flatten();
                 });
                 render(surface);
             }
@@ -839,11 +899,32 @@ fn update_zone(
     }
 }
 
-fn hit(layout: &Layout, x: i32, y: i32) -> Option<usize> {
-    layout
+fn hit(layout: &Layout, readings: &[paint::Reading], x: i32, y: i32) -> Option<paint::Hit> {
+    let index = layout
         .cells
         .iter()
-        .position(|c| c.tile != Tile::Spacer && c.contains(x, y))
+        .position(|c| c.tile != Tile::Spacer && c.contains(x, y))?;
+    let cell = layout.cells[index];
+    let mut hit = paint::Hit {
+        cell: index,
+        control: None,
+    };
+    if let Some(music) = cell
+        .tile
+        .entry()
+        .and_then(|i| readings.get(i))
+        .and_then(|r| r.music.as_ref())
+    {
+        let geometry = music.geometry(cell, layout.dpi);
+        let control = music::Control::ALL.into_iter().find(|&control| {
+            let rect = geometry.button(control);
+            music.playback().allows(control)
+                && (rect.left..rect.right).contains(&x)
+                && (rect.top..rect.bottom).contains(&y)
+        })?;
+        hit.control = Some(control);
+    }
+    Some(hit)
 }
 
 fn render(hwnd: HWND) {
@@ -859,28 +940,75 @@ fn render(hwnd: HWND) {
             s.widgets.battery(),
             s.light,
             z.hovered,
+            s.music_scroll_start.elapsed(),
         ))
     });
-    if let Some((layout, devices, readings, prefs, light, hovered)) = frame {
-        if !paint::present(hwnd, &layout, &devices, &readings, prefs, light, hovered) {
-            STATE.with(|slot| slot.borrow_mut().as_mut().unwrap().repaint = true);
-        }
+    if let Some((layout, devices, readings, prefs, light, hovered, elapsed)) = frame {
+        let (presented, scrolls_music) = paint::present(
+            hwnd, &layout, &devices, &readings, prefs, light, hovered, elapsed,
+        );
+        STATE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let s = slot.as_mut().unwrap();
+            if let Some(zone) = s.zone(hwnd) {
+                s.zones[zone].scrolls_music = presented && scrolls_music;
+            }
+            s.repaint |= !presented;
+        });
     }
 }
 
-fn item_at(hwnd: HWND, lparam: LPARAM) -> Option<usize> {
+fn sync_music_timer() {
+    STATE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let s = slot.as_mut().unwrap();
+        let needed = s
+            .zones
+            .iter()
+            .any(|z| z.layout.is_some() && z.scrolls_music);
+        if needed && !s.music_timer {
+            s.music_timer = unsafe { SetTimer(s.controller, MUSIC_SCROLL_TIMER, 33, None) } != 0;
+        } else if !needed && s.music_timer {
+            unsafe { KillTimer(s.controller, MUSIC_SCROLL_TIMER) };
+            s.music_timer = false;
+        }
+    });
+}
+
+fn scroll_music(hwnd: HWND) {
+    let surfaces = STATE.with(|slot| {
+        let slot = slot.borrow();
+        let Some(s) = slot
+            .as_ref()
+            .filter(|s| s.controller == hwnd && s.press.is_none() && !s.menu_pending)
+        else {
+            return Vec::new();
+        };
+        s.zones
+            .iter()
+            .filter(|z| z.scrolls_music && z.layout.is_some())
+            .map(|z| z.surface)
+            .collect::<Vec<_>>()
+    });
+    for surface in surfaces {
+        render(surface);
+    }
+}
+
+fn item_at(hwnd: HWND, lparam: LPARAM) -> Option<paint::Hit> {
     STATE.with(|slot| {
         let slot = slot.borrow();
         let s = slot.as_ref()?;
         hit(
             s.zones[s.zone(hwnd)?].layout.as_ref()?,
+            &s.readings,
             lparam as i16 as i32,
             (lparam >> 16) as i16 as i32,
         )
     })
 }
 
-fn hover(hwnd: HWND, item: Option<usize>) {
+fn hover(hwnd: HWND, item: Option<paint::Hit>) {
     let changed = STATE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(s) = slot.as_mut() else { return false };
@@ -895,7 +1023,7 @@ fn hover(hwnd: HWND, item: Option<usize>) {
 #[derive(Copy, Clone)]
 struct Press {
     zone: usize,
-    from: usize,
+    from: paint::Hit,
     start: (i32, i32),
 }
 
@@ -1071,6 +1199,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 });
             }
+            WM_TIMER if wparam == MUSIC_SCROLL_TIMER => scroll_music(hwnd),
             WM_TIMER if wparam == 1 => {
                 // A background taskbar child may miss the button-up outside its window.
                 let pressed_surface = STATE.with(|slot| {
@@ -1134,7 +1263,28 @@ unsafe extern "system" fn wnd_proc(
             WM_LBUTTONUP => {
                 cancel_moved_click(hwnd, lparam);
                 let Some(p) = clear_press(hwnd) else { return 0 };
-                let clicked = item_at(hwnd, lparam).filter(|&i| i == p.from);
+                let Some(clicked) = item_at(hwnd, lparam).filter(|&i| i == p.from) else {
+                    return 0;
+                };
+                if let Some(control) = clicked.control {
+                    STATE.with(|slot| {
+                        let slot = slot.borrow();
+                        let s = slot.as_ref().unwrap();
+                        let Some(id) = s.zones[p.zone]
+                            .layout
+                            .as_ref()
+                            .and_then(|l| l.cells.get(clicked.cell))
+                            .and_then(|c| c.tile.entry())
+                            .and_then(|i| s.readings.get(i))
+                            .and_then(|r| r.music.as_ref())
+                            .and_then(paint::Music::session)
+                        else {
+                            return;
+                        };
+                        let _ = s.music_requests.send(music::Request::Control(id, control));
+                    });
+                    return 0;
+                }
                 let tile = STATE.with(|slot| {
                     let s = slot.borrow();
                     Some(
@@ -1142,7 +1292,7 @@ unsafe extern "system" fn wnd_proc(
                             .layout
                             .as_ref()?
                             .cells
-                            .get(clicked?)?
+                            .get(clicked.cell)?
                             .tile,
                     )
                 });
@@ -1167,7 +1317,7 @@ unsafe extern "system" fn wnd_proc(
                             _ => "none",
                         },
                         Widget::Batteries => e.prefs.key(Field::BatteryClick),
-                        Widget::Spacer => "none",
+                        Widget::Spacer | Widget::Music => "none",
                     };
                     if action == "bluetooth" {
                         open_bluetooth(hwnd);
@@ -1324,6 +1474,14 @@ fn apply_widgets(value: Settings) {
         if needs_storage(&value) && !needs_storage(&s.widgets) {
             let _ = s.storage_refresh.send(());
         }
+        let music = needs_music(&value);
+        if music != needs_music(&s.widgets) {
+            let _ = s.music_requests.send(music::Request::Enable(music));
+            if !music {
+                s.music = None;
+            }
+        }
+        s.music_scroll_start = Instant::now();
         if s.widgets.language != value.language {
             s.refresh_language();
         }
@@ -1343,4 +1501,11 @@ fn needs_storage(settings: &Settings) -> bool {
                 || e.prefs.key(Field::Component) == "ram"
                     && e.prefs.key(Field::Reading) == "temperature")
     })
+}
+
+fn needs_music(settings: &Settings) -> bool {
+    settings
+        .entries
+        .iter()
+        .any(|e| e.enabled && e.widget == Widget::Music)
 }

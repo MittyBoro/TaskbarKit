@@ -10,17 +10,26 @@ pub enum Widget {
     Hardware,
     Batteries,
     Spacer,
+    Music,
 }
 impl Widget {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Weather,
         Self::Network,
         Self::Hardware,
         Self::Batteries,
         Self::Spacer,
+        Self::Music,
     ];
     pub fn key(self) -> &'static str {
-        ["weather", "network", "hardware", "batteries", "spacer"][self as usize]
+        [
+            "weather",
+            "network",
+            "hardware",
+            "batteries",
+            "spacer",
+            "music",
+        ][self as usize]
     }
     pub fn label(self) -> &'static str {
         crate::language::label(
@@ -30,11 +39,14 @@ impl Widget {
                 "Аппаратный показатель",
                 "Заряд устройств",
                 "Отступ",
+                "Музыка",
             ][self as usize],
         )
     }
     pub fn glyph(self) -> &'static str {
-        ["\u{e753}", "\u{e968}", "\u{e9ca}", "\u{e83f}", "\u{e7ad}"][self as usize]
+        [
+            "\u{e753}", "\u{e968}", "\u{e9ca}", "\u{e83f}", "\u{e7ad}", "\u{ec4f}",
+        ][self as usize]
     }
     pub fn full_height_only(self) -> bool {
         matches!(self, Self::Batteries | Self::Spacer)
@@ -132,9 +144,11 @@ pub enum Field {
     Component,
     Reading,
     BatteryClick,
+    MusicCover,
+    MusicText,
 }
 impl Field {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::Interval,
         Self::Provider,
         Self::NetworkClick,
@@ -155,6 +169,8 @@ impl Field {
         Self::Component,
         Self::Reading,
         Self::BatteryClick,
+        Self::MusicCover,
+        Self::MusicText,
     ];
     pub fn fields(widget: Widget) -> &'static [Field] {
         use Field::*;
@@ -163,6 +179,7 @@ impl Field {
             Widget::Network => &[NetworkRows, Icon, NetworkClick],
             Widget::Hardware => &[Component, Reading, Size, Icon],
             Widget::Batteries => &[BatteryDisplay, BatteryTwoRows, BatteryClick],
+            Widget::Music => &[MusicCover, MusicText],
             Widget::Spacer => &[],
         }
     }
@@ -188,6 +205,8 @@ impl Field {
             "component",
             "reading",
             "battery-click",
+            "music-cover",
+            "music-text",
         ][self as usize]
     }
     pub fn label(self) -> &'static str {
@@ -206,6 +225,8 @@ impl Field {
             Self::Size => "Размер",
             Self::Component => "Компонент",
             Self::Reading => "Показатель",
+            Self::MusicCover => "Показывать обложку",
+            Self::MusicText => "Показывать текст",
             _ => "При нажатии",
         })
     }
@@ -248,7 +269,9 @@ impl Field {
             | Self::ShowLoad
             | Self::ShowClock
             | Self::BatteryTwoRows
-            | Self::Icon => &[("off", "Выкл."), ("on", "Вкл.")],
+            | Self::Icon
+            | Self::MusicCover
+            | Self::MusicText => &[("off", "Выкл."), ("on", "Вкл.")],
             Self::RamDisplay | Self::VramDisplay => &[
                 ("gb", "Занято / всего, ГБ"),
                 ("percent", "Занято, %"),
@@ -267,7 +290,9 @@ impl Field {
 pub struct Preferences([usize; Field::ALL.len()]);
 impl Default for Preferences {
     fn default() -> Self {
-        Self([1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+        Self([
+            1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1,
+        ])
     }
 }
 impl Preferences {
@@ -1078,6 +1103,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_display_options_default_on_and_save_independently() {
+        let mut settings = Settings::decode(
+            "layout 2\n1 music left on slot=full\n2 music right on slot=lower\n3 spacer right on slot=full",
+        );
+        assert!(settings.entries[..2].iter().all(|e| {
+            e.prefs.key(Field::MusicCover) == "on" && e.prefs.key(Field::MusicText) == "on"
+        }));
+        settings.entries[0].prefs.set(Field::MusicCover, 0);
+        settings.entries[1].prefs.set(Field::MusicText, 0);
+        assert_eq!(Settings::decode(&settings.encode()), settings);
+        assert!(!settings.encode().lines().last().unwrap().contains("music-"));
+    }
     #[test]
     fn spacers_remain_full_height_when_moved_and_reloaded() {
         let mut s = Settings::decode(

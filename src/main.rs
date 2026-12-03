@@ -5,6 +5,7 @@ mod editor;
 mod hardware;
 mod language;
 mod logitech;
+mod music;
 mod network;
 mod order;
 mod paint;

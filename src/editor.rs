@@ -146,7 +146,7 @@ fn card(
                 .collect();
             json!({"key":field.key(),"label":field.label(),"selected":entry.prefs.index(field),
                 "hidden":field==Field::BatteryTwoRows && entry.prefs.charge_below(),
-                "checkbox":matches!(field, Field::Icon|Field::BatteryTwoRows),"choices":choices})
+                "checkbox":matches!(field, Field::Icon|Field::BatteryTwoRows|Field::MusicCover|Field::MusicText),"choices":choices})
         })
         .collect();
     let mut label = entry.label();

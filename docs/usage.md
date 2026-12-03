@@ -55,6 +55,14 @@ Each **Connection** widget tracks one adapter. Choose automatic VPN, Ethernet or
 
 Counters update once a second. A dash appears while disconnected or before two samples are available. Zero means the adapter reported no traffic in the interval. Click actions include Speedtest, Task Manager’s network graph and **None**.
 
+## Music
+
+In the widget editor, select a panel and choose **Add widget → Music**. The widget follows the current Windows media session. The cover appears first, followed by the artist and track title, then the playback buttons. If the description is too long to fit, it scrolls and fades out at the right edge. A full-height widget shows elapsed time and total duration on the second line. A dash marks a time the player did not supply. Hover over the track to see the full description.
+
+Use **Show cover** and **Show text** on the widget card to choose what appears beside the buttons. Turning off text hides the title and playback time.
+
+Use the buttons for the previous track, play or pause, and the next track. Windows reports which actions the player supports. When there is no active media session, the widget shows **No active media** and disables the controls.
+
 ## Hardware readings
 
 Choose **CPU**, **GPU**, **RAM**, **VRAM**, **SSD** or **HDD** from **Add widget**, then select a reading. For example, add **CPU → Temperature** and **CPU → Load, %** as separate widgets. Each title identifies the component and reading. Drag to resize. Full-height widgets use a 16-pixel icon and 14-pixel text in logical pixels, scaled for Windows DPI. Memory temperature cards from older layouts are preserved.
