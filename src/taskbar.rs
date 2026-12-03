@@ -1,4 +1,5 @@
 use crate::widgets::{Align, Preferences, Slot, Tile};
+use std::collections::HashMap;
 use std::ptr::{null, null_mut};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::*;
@@ -14,13 +15,41 @@ pub fn shell() -> HWND {
     unsafe { FindWindowW(w!("Shell_TrayWnd"), null()) }
 }
 
-// Query Explorer on a worker thread. Cache both properties in one cross-process call.
-pub fn button_edges() -> Vec<(isize, (i32, i32))> {
-    screens()
-        .into_iter()
-        .filter(|s| !s.bar.is_null())
-        .filter_map(|s| Some((s.bar as isize, button_bounds(s.bar)?)))
-        .collect()
+#[derive(Hash, Eq, PartialEq)]
+struct ButtonArea {
+    bar: isize,
+    bounds: [i32; 4],
+    tray_left: i32,
+    dpi: u32,
+}
+
+#[derive(Default)]
+pub struct TaskbarButtons {
+    edges: HashMap<ButtonArea, (i32, i32)>,
+}
+
+impl TaskbarButtons {
+    pub fn scan(&mut self) -> Vec<(isize, (i32, i32))> {
+        let previous = std::mem::take(&mut self.edges);
+        screens()
+            .into_iter()
+            .filter_map(|screen| {
+                let bar = screen.bar;
+                let bounds = rect(bar)?;
+                let tray = tray_rect(bar, bounds);
+                let area = ButtonArea {
+                    bar: bar as isize,
+                    bounds: [bounds.left, bounds.top, bounds.right, bounds.bottom],
+                    tray_left: tray.left,
+                    dpi: screen.dpi,
+                };
+                // Explorer can expose no buttons while its taskbar context menu is open.
+                let edges = button_bounds(bar, tray).or_else(|| previous.get(&area).copied())?;
+                self.edges.insert(area, edges);
+                Some((bar as isize, edges))
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -183,8 +212,7 @@ fn tray_rect(bar: HWND, bounds: RECT) -> RECT {
             })
     }
 }
-fn button_bounds(taskbar: HWND) -> Option<(i32, i32)> {
-    let tray_rect = tray_rect(taskbar, rect(taskbar)?);
+fn button_bounds(taskbar: HWND, tray_rect: RECT) -> Option<(i32, i32)> {
     unsafe {
         let uia: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -410,10 +438,18 @@ pub fn positions(
         {
             let mut class = [0; 64];
             let len = GetClassNameW(front, class.as_mut_ptr(), class.len() as i32);
-            let shell_surface = matches!(
-                String::from_utf16_lossy(&class[..len as usize]).as_str(),
-                "WorkerW" | "Progman" | "ControlCenterWindow"
-            );
+            let shell_surface = match String::from_utf16_lossy(&class[..len as usize]).as_str() {
+                "WorkerW" | "Progman" | "ControlCenterWindow" => true,
+                // Explorer hosts the taskbar thumbnails in a monitor-sized XAML window.
+                "XamlExplorerHostIslandWindow" => {
+                    let mut host_pid = 0;
+                    let mut shell_pid = 0;
+                    GetWindowThreadProcessId(front, &mut host_pid);
+                    GetWindowThreadProcessId(shell(), &mut shell_pid);
+                    host_pid != 0 && host_pid == shell_pid
+                }
+                _ => false,
+            };
             if !shell_surface
                 && rect(front).is_some_and(|r| {
                     r.left <= m.left && r.right >= m.right && r.top <= m.top && r.bottom >= m.bottom

@@ -246,6 +246,7 @@ fn worker(updates: Sender<Update>, requests: Receiver<()>) {
         }
     };
     let mut reader = Reader::default();
+    let mut buttons = taskbar::TaskbarButtons::default();
     let mut next_scan = Instant::now();
     loop {
         if Instant::now() >= next_scan {
@@ -255,10 +256,7 @@ fn worker(updates: Sender<Update>, requests: Receiver<()>) {
             }
             next_scan = Instant::now() + Duration::from_secs(15);
         }
-        if updates
-            .send(Update::Buttons(taskbar::button_edges()))
-            .is_err()
-        {
+        if updates.send(Update::Buttons(buttons.scan())).is_err() {
             break;
         }
         match requests.recv_timeout(Duration::from_secs(3)) {
