@@ -88,8 +88,32 @@ unsafe extern "system" fn find_window(hwnd: HWND, data: LPARAM) -> i32 {
     }
 }
 
+fn is_spotify(source: &str) -> bool {
+    source.eq_ignore_ascii_case("Spotify")
+        || source.eq_ignore_ascii_case("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify")
+        || Path::new(source)
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("Spotify.exe"))
+}
+
+fn shell_open(item: &str) -> bool {
+    let item: Vec<_> = item.encode_utf16().chain(Some(0)).collect();
+    let mut launch = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI,
+        lpFile: item.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut launch) != 0 }
+}
+
 pub(super) fn open(source: &str) {
     if source.is_empty() || source.contains('\0') {
+        return;
+    }
+    // Let Spotify restore its own UI, including when it is hidden in the tray.
+    if is_spotify(source) && shell_open("spotify:") {
         return;
     }
     let executable = Path::new(source)
@@ -111,20 +135,29 @@ pub(super) fn open(source: &str) {
             SetForegroundWindow(search.window);
             return;
         }
-        // Resolve registered desktop and packaged applications inside AppsFolder.
-        if !source.contains(['\\', '/', ':']) && source != "." && source != ".." {
-            let item: Vec<_> = format!("shell:AppsFolder\\{source}")
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            let mut launch = SHELLEXECUTEINFOW {
-                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-                fMask: SEE_MASK_FLAG_NO_UI,
-                lpFile: item.as_ptr(),
-                nShow: SW_SHOWNORMAL,
-                ..Default::default()
-            };
-            ShellExecuteExW(&mut launch);
+    }
+    // Resolve registered desktop and packaged applications inside AppsFolder.
+    if !source.contains(['\\', '/', ':']) && source != "." && source != ".." {
+        shell_open(&format!("shell:AppsFolder\\{source}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_spotify_desktop_session_ids() {
+        for id in [
+            "Spotify",
+            "Spotify.exe",
+            r"C:\Program Files\Spotify\SPOTIFY.EXE",
+            "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+        ] {
+            assert!(is_spotify(id), "{id}");
+        }
+        for id in ["chrome.exe", r"C:\Spotify\player.exe", "MySpotify.exe"] {
+            assert!(!is_spotify(id), "{id}");
         }
     }
 }

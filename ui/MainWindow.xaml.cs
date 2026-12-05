@@ -356,12 +356,12 @@ public sealed partial class MainWindow : Window
         align.SelectionChanged+=(_,_)=>{if(!syncingPanels && align.SelectedIndex>=0) Send(new Edit("panel","align",alignKeys[align.SelectedIndex],Panel:p.Id));};
         header.Children.Add(align);
         var library=new MenuFlyout();
-        foreach (var group in state.Library.GroupBy(c=>c.Key)) {
+        foreach (var group in state.Library.GroupBy(c=>c.Group ?? c.Key)) {
             var first=group.First();
-            if(first.Reading==null) library.Items.Add(AddItem(first.Label,first.Key,null,p.Id));
+            if(first.Group==null && first.Reading==null) library.Items.Add(AddItem(first.Label,first.Key,null,p.Id));
             else {
-                var menu=new MenuFlyoutSubItem {Text=first.Label};
-                foreach(var c in group) if(c.Reading is {} r) menu.Items.Add(AddItem(r.Label,c.Key,r.Key,p.Id));
+                var menu=new MenuFlyoutSubItem {Text=first.Group ?? first.Label};
+                foreach(var c in group) menu.Items.Add(AddItem(c.Reading?.Label ?? c.Label,c.Key,c.Reading?.Key,p.Id));
                 library.Items.Add(menu);
             }
         }

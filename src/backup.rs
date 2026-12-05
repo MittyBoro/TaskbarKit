@@ -41,9 +41,12 @@ impl Backup {
         if weather::parse_city(city) != Some(city) {
             return Err(invalid());
         }
+        let order = Order::from_json(&json["deviceOrder"]).ok_or_else(invalid)?;
+        let mut settings = Settings::from_json(&json["layout"]).ok_or_else(invalid)?;
+        settings.initialize_device_history(&order);
         Ok(Self {
-            settings: Settings::from_json(&json["layout"]).ok_or_else(invalid)?,
-            order: Order::from_json(&json["deviceOrder"]).ok_or_else(invalid)?,
+            settings,
+            order,
             city: city.to_owned(),
         })
     }

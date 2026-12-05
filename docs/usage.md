@@ -8,7 +8,7 @@ Open the editor from the tray and use **Language**. **System default** selects R
 
 ## Device batteries
 
-Every 15 seconds TaskbarKit checks connected Bluetooth Classic and Bluetooth LE devices and devices on compatible Logitech HID++ 2.0 receivers, including Logi Bolt. Hover over a device to see its name and charge. Levels below 20% appear in muted red in either taskbar theme. A dash means the device did not report its charge.
+Every 15 seconds TaskbarKit checks connected Bluetooth Classic and Bluetooth LE devices and devices on compatible Logitech HID++ 2.0 receivers, including Logi Bolt. The taskbar shows only devices that report a charge. A reading of 0% counts. Percentages of 20% or less appear in muted red in either taskbar theme. Hover over a device to see its name and charge.
 
 Open **Device batteries → Display** in the editor to choose a presentation.
 
@@ -16,12 +16,16 @@ Open **Device batteries → Display** in the editor to choose a presentation.
 | --- | --- |
 | Icons and percentages | Device icon with the charge beside it. |
 | Icons only | Device icon. Hover for the percentage. |
-| Battery fill | The fully opaque part of the icon grows from the bottom as charge increases. At 0% the entire icon is translucent. An unknown charge adds a dash. |
-| Battery fill with percentage below | One row of device icons with the exact charge or a dash centered below each. |
+| Battery fill | The fully opaque part of the icon grows from the bottom as charge increases. At 0% the entire icon is translucent. |
+| Battery fill with percentage below | One row of device icons with the exact charge centered below each. |
 
-Enable **Two rows** in any of the first three modes to stack the first two devices in one column, the next two in another, and so on. The default is one row. To mix presentations, add a second battery widget. New groups start empty. Each group has its own device selection and display mode, and all groups share the device order.
+Enable **Two rows** in any of the first three modes to stack the first two devices in one column, the next two in another, and so on. The default is one row. To mix presentations, add a second **Device batteries** widget and select its devices.
 
-Under **Device order**, drag a device by its handle or name. The insertion line marks its destination. Clear a checkbox to hide a device and select it to restore it. Hidden and reconnected devices keep their positions after a restart. New devices go at the end.
+Under **Add widget → Batteries**, choose **Device batteries** for manual ordering or **Devices by charge** for automatic sorting. The sorted widget initially shows the device with the lowest charge. Choose **Lowest charge first** or **Highest charge first**, then set **Maximum devices** to a number from 1 to 10 or **Unlimited**. Expand **Select devices** to choose which devices to include. For example, **Lowest charge first** with a limit of **2** shows the two lowest readings among the selected devices.
+
+In **Device batteries → Device order**, drag a device by its handle or name. The insertion line marks its destination. Clear a checkbox to hide a device and select it to restore it. Hidden and reconnected devices keep their positions after a restart. New devices go at the end.
+
+Both battery widgets enable **Add new devices** by default. When TaskbarKit first discovers a device, the widget selects it automatically. Clear the checkbox to select future devices yourself. Changing this setting preserves previous selections, including devices that are temporarily disconnected.
 
 **On click** applies to all devices in a group. The default opens the Bluetooth menu in Windows Quick Settings. Select **None** to disable the action. Right-click a widget or the tray icon for **Widget editor…**, **Refresh** and **Exit**. The tray icon remains available with no devices connected. If space is tight or Windows prevents embedding in Explorer, widgets appear above the taskbar and move aside for Quick Settings.
 

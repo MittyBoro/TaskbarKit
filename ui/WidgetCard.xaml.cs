@@ -14,6 +14,7 @@ public sealed partial class WidgetCard : UserControl
     private bool syncing;
     private readonly Reorder reorder;
     internal Card Model { get; private set; }
+    private StackPanel DeviceList => Model.SortedBattery ? SelectionRows : Devices;
 
     internal WidgetCard(Card model, Action<Edit> send, Reorder reorder)
     {
@@ -25,6 +26,7 @@ public sealed partial class WidgetCard : UserControl
         VisibilitySwitch.OnContent = Strings.Pick("On", "Вкл.");
         VisibilitySwitch.OffContent = Strings.Pick("Off", "Выкл.");
         OrderLabel.Text = Strings.Pick("Device order", "Порядок устройств");
+        DeviceSelection.Header = Strings.Pick("Select devices", "Выбор устройств");
         Icon.Glyph = model.Glyph;
         NameLabel.Text = model.Label;
         AutomationProperties.SetName(VisibilitySwitch, model.Label);
@@ -70,20 +72,21 @@ public sealed partial class WidgetCard : UserControl
         try
         {
             var devices = model.Devices ?? [];
-            var rows = Devices.Children.OfType<Grid>();
+            var rows = DeviceList.Children.OfType<Grid>();
             if (!rows.Select(row => ((ChargeDevice)row.Tag).Id).SequenceEqual(devices.Select(d => d.Id))
                 || !rows.Select(row => ((ChargeDevice)row.Tag).Name).SequenceEqual(devices.Select(d => d.Name)))
             {
-                Devices.Children.Clear();
+                DeviceList.Children.Clear();
                 foreach (var device in devices)
-                    Devices.Children.Add(DeviceRow(device));
+                    DeviceList.Children.Add(DeviceRow(device));
             }
             foreach (var (row, device) in rows.Zip(devices))
             {
                 row.Tag = device;
                 ((CheckBox)row.Children[0]).IsChecked = device.Visible;
             }
-            DeviceOrder.Visibility = devices.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            DeviceOrder.Visibility = devices.Length > 0 && !model.SortedBattery ? Visibility.Visible : Visibility.Collapsed;
+            DeviceSelection.Visibility = devices.Length > 0 && model.SortedBattery ? Visibility.Visible : Visibility.Collapsed;
             var previous = Model;
             Model = model;
             Icon.Glyph = model.Glyph;
@@ -118,11 +121,18 @@ public sealed partial class WidgetCard : UserControl
         var row = new Grid { Tag = device, ColumnSpacing = 4 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition());
-        var check = new CheckBox { MinWidth = 0, IsChecked = device.Visible, Padding = new Thickness(0) };
+        var check = new CheckBox { MinWidth = 0, IsChecked = device.Visible, VerticalContentAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(check, device.Name);
         check.Click += (_, _) => send(new Edit("show-device", device.Id, Target: Model.Key, Enabled: check.IsChecked == true));
         row.Children.Add(check);
+        if (Model.SortedBattery)
+        {
+            check.Content = new TextBlock { Text = device.Name, TextTrimming = TextTrimming.CharacterEllipsis };
+            Grid.SetColumnSpan(check, 2);
+            return row;
+        }
 
+        check.Padding = new Thickness(0);
         var handle = new Grid { ColumnSpacing = 8, MinHeight = 32, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         handle.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
         handle.ColumnDefinitions.Add(new ColumnDefinition());

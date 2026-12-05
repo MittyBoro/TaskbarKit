@@ -99,9 +99,10 @@ fn main() {
     match result {
         Ok(mut list) => {
             let mut order = order::Order::load();
+            let mut settings = widgets::Settings::load();
+            settings.initialize_device_history(&order);
             order.apply(&mut list);
-            let settings = widgets::Settings::load();
-            list.retain(|d| settings.shows_device(&d.id, order.is_visible(&d.id)));
+            let list = settings.visible_battery_devices(&list, |id| order.is_visible(id));
             println!(
                 "{}: {}",
                 crate::language::pick("Visible devices", "Отображается устройств"),

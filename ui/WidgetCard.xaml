@@ -12,5 +12,8 @@
         <TextBlock x:Name="OrderLabel"/>
         <StackPanel x:Name="Devices" Spacing="2"/>
       </StackPanel></Border>
+      <Expander x:Name="DeviceSelection" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="16,8" Visibility="Collapsed">
+        <StackPanel x:Name="SelectionRows" Spacing="2"/>
+      </Expander>
     </StackPanel>
 </UserControl>

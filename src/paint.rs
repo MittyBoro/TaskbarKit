@@ -151,17 +151,10 @@ pub fn charge_tiles(
                 return Vec::new();
             }
             let sizes = widths(devices, &[], dpi, e.prefs);
-            devices
-                .iter()
-                .zip(sizes)
-                .enumerate()
-                .filter(|(_, (d, _))| {
-                    settings
-                        .selections
-                        .get(&e.id)
-                        .map_or_else(|| visible(&d.id), |ids| ids.contains(&d.id))
-                })
-                .map(|(i, (_, w))| {
+            settings
+                .battery_devices(e, devices, &visible)
+                .into_iter()
+                .map(|i| {
                     (
                         Tile::Device(
                             i,
@@ -171,7 +164,7 @@ pub fn charge_tiles(
                                 stacked: e.prefs.battery_two_rows(),
                             }),
                         ),
-                        w,
+                        sizes[i],
                     )
                 })
                 .collect()
@@ -457,8 +450,8 @@ fn rounded_opacity(x: i32, y: i32, rect: RECT, radius: i32, opacity: u32) -> u32
 
 fn percent_color(level: Option<u8>, light: bool) -> [u32; 3] {
     match (level, light) {
-        (Some(0..=19), true) => [157, 71, 76],
-        (Some(0..=19), false) => [232, 161, 164],
+        (Some(0..=20), true) => [157, 71, 76],
+        (Some(0..=20), false) => [232, 161, 164],
         (_, true) => [25; 3],
         (_, false) => [255; 3],
     }
@@ -1188,7 +1181,7 @@ pub fn widths(devices: &[Device], readings: &[Reading], dpi: u32, prefs: Prefere
         widths.extend(devices.iter().map(|d| {
             if let Some(width) = caption_width {
                 width
-            } else if show_charge_label(d, prefs) {
+            } else if prefs.percentages() {
                 chrome + text_width(dc, &d.charge(), dpi)
             } else {
                 dip(ICON, dpi) + 2 * side_inset(dpi)
@@ -1383,7 +1376,7 @@ fn draw_masks(
                 );
                 continue;
             }
-            if !show_charge_label(d, prefs) {
+            if !prefs.percentages() {
                 continue;
             }
             label(
@@ -1430,10 +1423,6 @@ fn draw_chevron(dc: HDC, cell: Cell, dpi: u32, turn: u8) {
             }
         }
     }
-}
-
-fn show_charge_label(device: &Device, prefs: Preferences) -> bool {
-    prefs.percentages() || (device.level.is_none() && prefs.key(Field::BatteryDisplay) == "level")
 }
 
 // Measure the ink itself: a keyboard and a phone occupy different heights in the same slot.
@@ -1781,12 +1770,78 @@ mod tests {
     use crate::widgets::Tile;
 
     #[test]
+    fn charge_groups_rank_selected_devices_before_applying_the_limit() {
+        let mut settings = Settings::default();
+        let first = settings
+            .entries
+            .iter()
+            .position(|e| e.widget == Widget::Batteries)
+            .unwrap();
+        let second = settings
+            .add(crate::widgets::BATTERIES_BY_CHARGE, None, 1)
+            .unwrap();
+        let second_index = settings
+            .entries
+            .iter()
+            .position(|e| e.id == second)
+            .unwrap();
+        settings
+            .selections
+            .get_mut(&second)
+            .unwrap()
+            .extend(["a", "b", "c", "d"].map(String::from));
+        let mut devices: Vec<_> = [
+            ("a", None),
+            ("b", Some(20)),
+            ("c", Some(20)),
+            ("d", Some(0)),
+            ("e", Some(100)),
+        ]
+        .into_iter()
+        .map(|(id, level)| Device {
+            id: id.into(),
+            name: id.into(),
+            level,
+            glyph: None,
+            symbol: None,
+            source: crate::devices::Source::Bluetooth,
+        })
+        .collect();
+        let indices = |settings: &Settings, devices: &[Device], group: usize| {
+            charge_tiles(settings, devices, 120, |id| id != "d")[group]
+                .iter()
+                .map(|(tile, _)| tile.device().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(indices(&settings, &devices, first), [1, 2, 4]);
+        assert_eq!(indices(&settings, &devices, second_index), [3]);
+        settings.entries[second_index]
+            .prefs
+            .set(Field::BatteryLimit, 0);
+        assert_eq!(indices(&settings, &devices, second_index), [3, 1, 2]);
+        settings.entries[second_index]
+            .prefs
+            .set(Field::BatterySort, 2);
+        assert_eq!(indices(&settings, &devices, second_index), [1, 2, 3]);
+        settings.entries[second_index]
+            .prefs
+            .set(Field::BatteryLimit, 2);
+        devices[3].level = Some(100);
+        assert_eq!(indices(&settings, &devices, second_index), [3, 1]);
+        assert_eq!(indices(&settings, &devices, first), [1, 2, 4]);
+        devices[0].level = Some(99);
+        devices[3].level = None;
+        assert_eq!(indices(&settings, &devices, second_index), [0, 1]);
+    }
+
+    #[test]
     fn separate_charge_groups_mix_full_and_stacked_devices() {
         let mut settings = Settings {
             language: Default::default(),
             panels: crate::widgets::Panel::defaults(),
             entries: vec![],
             selections: Default::default(),
+            known_devices: None,
         };
         settings.add("batteries", None, 0).unwrap();
         let second = settings.add("batteries", None, 0).unwrap();
@@ -1796,12 +1851,12 @@ mod tests {
             .get_mut(&second)
             .unwrap()
             .extend(["c".into(), "d".into()]);
-        let devices: Vec<_> = ["a", "b", "c", "d"]
+        let devices: Vec<_> = [("a", 0), ("b", 100), ("c", 20), ("d", 21)]
             .into_iter()
-            .map(|id| Device {
+            .map(|(id, level)| Device {
                 id: id.into(),
                 name: id.into(),
-                level: Some(50),
+                level: Some(level),
                 glyph: None,
                 symbol: None,
                 source: crate::devices::Source::Bluetooth,
@@ -2076,6 +2131,7 @@ mod tests {
             panels: crate::widgets::Panel::defaults(),
             entries: vec![],
             selections: Default::default(),
+            known_devices: None,
         };
         let full = settings.add("cpu", Some("current"), 0).unwrap();
         settings.place(full, 0, Slot::Full, None, None).unwrap();
@@ -2163,14 +2219,14 @@ mod tests {
     }
 
     #[test]
-    fn only_known_levels_below_twenty_are_red_in_each_theme() {
+    fn known_levels_up_to_and_including_twenty_are_red_in_each_theme() {
         for light in [true, false] {
             let standard = percent_color(None, light);
             assert_eq!(standard[0], standard[1]);
             assert_eq!(standard[1], standard[2]);
             for level in 0..=100 {
                 let color = percent_color(Some(level), light);
-                if level < 20 {
+                if level <= 20 {
                     assert!(color[0] > color[1] && color[0] > color[2]);
                 } else {
                     assert_eq!(color, standard);

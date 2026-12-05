@@ -34,7 +34,7 @@ The editor’s **Language** setting defaults to **System default**. TaskbarKit u
 | Connection | Download / upload for one adapter, side by side or on separate lines. |
 | CPU and GPU | Load, temperature, clock speed or current / maximum clock speed. |
 | RAM, VRAM, SSD and HDD | Used capacity, percentage, used / total capacity or temperature when a sensor is available. |
-| Device batteries | Bluetooth devices and compatible Logitech USB receivers. Levels below 20% are highlighted. Select which devices to show in the editor. |
+| Device batteries | Show Bluetooth and Logitech USB receiver devices that report their charge. Sort by charge and limit the device count in the editor. Percentages of 20% or less appear in red. |
 
 To change the weather location, edit `%LOCALAPPDATA%\TaskbarKit\weather-city.txt` and choose **Refresh** in the tray menu. For device support, click actions, updates and troubleshooting, see the [user guide](docs/usage.md).
 

@@ -113,7 +113,6 @@ struct State {
     cpu: Option<i32>,
     cpu_seen: Option<Instant>,
     connected: Vec<Device>,
-    devices: Vec<Device>,
     order: Order,
     widgets: Settings,
     press: Option<Press>,
@@ -174,7 +173,8 @@ impl State {
         }
         unsafe { KillTimer(self.controller, FOLD_TIMER) };
         self.widgets = value;
-        self.update_visible();
+        self.order.apply(&mut self.connected);
+        let _ = self.order.save();
         self.repaint = true;
     }
 
@@ -201,32 +201,13 @@ impl State {
     fn zone(&self, hwnd: HWND) -> Option<usize> {
         self.zones.iter().position(|z| z.surface == hwnd)
     }
-    fn update_visible(&mut self) -> bool {
-        self.order.apply(&mut self.connected);
-        let devices: Vec<_> = self
-            .connected
-            .iter()
-            .filter(|d| {
-                self.widgets
-                    .shows_device(&d.id, self.order.is_visible(&d.id))
-            })
-            .cloned()
-            .collect();
-        let _ = self.order.save();
-        if self.devices == devices {
-            return false;
-        }
-        self.devices = devices;
-        true
-    }
-
     fn empty_label(&self) -> &str {
         if self.connected.is_empty() {
             &self.status
         } else {
             crate::language::pick(
-                "All connected devices are hidden",
-                "Все подключённые устройства скрыты",
+                "No battery readings to display",
+                "Нет показаний заряда для отображения",
             )
         }
     }
@@ -335,7 +316,11 @@ pub fn run() -> std::io::Result<()> {
         let (music_requests, music_commands) = mpsc::channel();
         let [(first, rx_first), (second, rx_second)] = std::array::from_fn(|_| mpsc::channel());
         let weather_refresh = [first, second];
-        let widgets = Settings::load();
+        let mut widgets = Settings::load();
+        let order = Order::load();
+        if widgets.initialize_device_history(&order) {
+            widgets.save()?;
+        }
         let folds = crate::profile::dir()
             .map(|dir| fold::load(&dir, &widgets))
             .unwrap_or_default();
@@ -363,8 +348,7 @@ pub fn run() -> std::io::Result<()> {
                 cpu: None,
                 cpu_seen: None,
                 connected: Vec::new(),
-                devices: Vec::new(),
-                order: Order::load(),
+                order,
                 widgets,
                 press: None,
                 status: crate::language::pick("Searching for devices…", "Поиск устройств…").into(),
@@ -680,12 +664,11 @@ fn tick(hwnd: HWND) {
                             ),
                         ),
                     };
-                    let was_empty = s.connected.is_empty();
-                    s.connected = devices;
-                    if s.update_visible()
-                        || was_empty != s.connected.is_empty()
-                        || status != s.status
-                    {
+                    let mut devices = devices;
+                    s.order.apply(&mut devices);
+                    let _ = s.order.save();
+                    if s.connected != devices || status != s.status {
+                        s.connected = devices;
                         s.status = status;
                         title_changed = true;
                         redraw = true;
@@ -738,7 +721,7 @@ fn tick(hwnd: HWND) {
                 }
                 if error.is_none() {
                     error = s.order.save().err().map(|e| e.to_string());
-                    s.update_visible();
+                    s.order.apply(&mut s.connected);
                     redraw = true;
                     title_changed |= redraw;
                     devices = s.order.device_options(&s.connected);
@@ -764,10 +747,13 @@ fn tick(hwnd: HWND) {
             s.readings = s.widgets.entries.iter().map(|&e| s.reading(e)).collect();
         }
         let title = title_changed.then(|| {
-            let devices = if s.devices.is_empty() {
+            let visible = s
+                .widgets
+                .visible_battery_devices(&s.connected, |id| s.order.is_visible(id));
+            let devices = if visible.is_empty() {
                 s.empty_label().to_owned()
             } else {
-                s.devices
+                visible
                     .iter()
                     .map(|d| format!("{} {}", d.name, d.charge()))
                     .collect::<Vec<_>>()
@@ -803,7 +789,7 @@ fn tick(hwnd: HWND) {
             let dpi = screen.dpi;
             let widths = s.widths.entry(dpi).or_insert_with(|| {
                 let groups =
-                    paint::charge_tiles(&s.widgets, &s.devices, dpi, |id| s.order.is_visible(id));
+                    paint::charge_tiles(&s.widgets, &s.connected, dpi, |id| s.order.is_visible(id));
                 let measured = paint::widths(&[], &s.readings, dpi, s.widgets.battery());
                 s.widgets.tiles(&measured, &groups)
             });
@@ -960,7 +946,7 @@ fn update_zone(
                 let s = state.as_ref().unwrap();
                 TIPS.with(|tips| {
                     if let Some(t) = tips.borrow_mut()[index].as_mut() {
-                        t.update(next.as_ref(), &s.devices, &s.readings);
+                        t.update(next.as_ref(), &s.connected, &s.readings);
                     }
                 });
             });
@@ -1055,7 +1041,7 @@ fn render(hwnd: HWND) {
         let z = &s.zones[zone];
         Some((
             z.layout.clone()?,
-            s.devices.clone(),
+            s.connected.clone(),
             s.readings.clone(),
             s.widgets.battery(),
             s.light,

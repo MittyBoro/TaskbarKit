@@ -1,8 +1,11 @@
 mod legacy;
+use crate::devices::Device;
 use crate::network::{ROW_KEYS, Source as NetworkSource};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, io, path::PathBuf};
+
+pub const BATTERIES_BY_CHARGE: &str = "batteries-by-charge";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Widget {
@@ -159,9 +162,12 @@ pub enum Field {
     BatteryClick,
     MusicCover,
     MusicText,
+    BatterySort,
+    BatteryLimit,
+    BatteryAutoAdd,
 }
 impl Field {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 25] = [
         Self::Interval,
         Self::Provider,
         Self::NetworkClick,
@@ -184,6 +190,9 @@ impl Field {
         Self::BatteryClick,
         Self::MusicCover,
         Self::MusicText,
+        Self::BatterySort,
+        Self::BatteryLimit,
+        Self::BatteryAutoAdd,
     ];
     pub fn fields(widget: Widget) -> &'static [Field] {
         use Field::*;
@@ -191,7 +200,14 @@ impl Field {
             Widget::Weather => &[WeatherRows, Icon, Interval, Provider, WeatherClick],
             Widget::Network => &[NetworkRows, Icon, NetworkClick],
             Widget::Hardware => &[Component, Reading, Size, Icon],
-            Widget::Batteries => &[BatteryDisplay, BatteryTwoRows, BatteryClick],
+            Widget::Batteries => &[
+                BatteryDisplay,
+                BatteryTwoRows,
+                BatterySort,
+                BatteryLimit,
+                BatteryAutoAdd,
+                BatteryClick,
+            ],
             Widget::Music => &[MusicCover, MusicText],
             Widget::Spacer | Widget::Fold => &[],
         }
@@ -220,6 +236,9 @@ impl Field {
             "battery-click",
             "music-cover",
             "music-text",
+            "battery-sort",
+            "battery-limit",
+            "battery-auto-add",
         ][self as usize]
     }
     pub fn label(self) -> &'static str {
@@ -228,6 +247,9 @@ impl Field {
             Self::Provider => "Источник",
             Self::BatteryDisplay => "На панели",
             Self::BatteryTwoRows => "В два ряда",
+            Self::BatterySort => "Сортировка",
+            Self::BatteryLimit => "Максимум устройств",
+            Self::BatteryAutoAdd => "Добавлять новые устройства",
             Self::ShowTemperature => "Температура",
             Self::ShowLoad => "Загрузка, %",
             Self::ShowClock => "Частота",
@@ -243,6 +265,14 @@ impl Field {
             _ => "При нажатии",
         })
     }
+    pub fn editor_choices(self) -> impl Iterator<Item = (usize, (&'static str, &'static str))> {
+        self.choices()
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(move |(_, (key, _))| self != Self::BatterySort || *key != "manual")
+    }
+
     pub fn choices(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::WeatherRows => &[("two", "Две строки"), ("one", "Одна строка")],
@@ -270,6 +300,24 @@ impl Field {
             ],
             Self::Provider => &[("yandex", "Яндекс Погода"), ("open-meteo", "Open-Meteo")],
             Self::BatteryClick => &[("bluetooth", "Меню Bluetooth"), ("none", "Ничего")],
+            Self::BatterySort => &[
+                ("manual", "Вручную"),
+                ("ascending", "Сначала низкий заряд"),
+                ("descending", "Сначала высокий заряд"),
+            ],
+            Self::BatteryLimit => &[
+                ("all", "Без ограничения"),
+                ("1", "1"),
+                ("2", "2"),
+                ("3", "3"),
+                ("4", "4"),
+                ("5", "5"),
+                ("6", "6"),
+                ("7", "7"),
+                ("8", "8"),
+                ("9", "9"),
+                ("10", "10"),
+            ],
             Self::WeatherClick => &[("yandex", "Яндекс Погода"), ("none", "Ничего")],
             Self::NetworkClick => &[
                 ("speedtest", "Speedtest"),
@@ -282,6 +330,7 @@ impl Field {
             | Self::ShowLoad
             | Self::ShowClock
             | Self::BatteryTwoRows
+            | Self::BatteryAutoAdd
             | Self::Icon
             | Self::MusicCover
             | Self::MusicText => &[("off", "Выкл."), ("on", "Вкл.")],
@@ -304,7 +353,7 @@ pub struct Preferences([usize; Field::ALL.len()]);
 impl Default for Preferences {
     fn default() -> Self {
         Self([
-            1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1,
+            1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1,
         ])
     }
 }
@@ -370,6 +419,10 @@ pub struct Entry {
     pub disk: Option<u64>,
 }
 impl Entry {
+    pub fn sorted_battery(self) -> bool {
+        self.widget == Widget::Batteries && self.prefs.key(Field::BatterySort) != "manual"
+    }
+
     pub fn compact(self) -> bool {
         self.slot != Slot::Full
     }
@@ -413,6 +466,7 @@ impl Entry {
                 f,
                 Field::Component | Field::Reading | Field::Size | Field::NetworkRows
             ) && !(*f == Field::WeatherRows && self.compact())
+                && (*f != Field::BatterySort || self.sorted_battery())
         })
     }
     fn reading_choices(component: &str) -> &'static [(&'static str, &'static str)] {
@@ -443,6 +497,9 @@ impl Entry {
             })
     }
     pub fn label(self) -> String {
+        if self.sorted_battery() {
+            return crate::language::label("Устройства по заряду").into();
+        }
         if self.widget == Widget::Hardware {
             format!(
                 "{} · {}",
@@ -540,6 +597,8 @@ pub struct Settings {
     pub panels: Vec<Panel>,
     pub entries: Vec<Entry>,
     pub selections: BTreeMap<u64, BTreeSet<String>>,
+    // IDs known when explicit device selections were last edited.
+    pub known_devices: Option<BTreeSet<String>>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -567,7 +626,13 @@ impl Settings {
                 if reading.is_some() {
                     return None;
                 }
-                Widget::parse(key).filter(|w| *w != Widget::Hardware)?
+                if key == BATTERIES_BY_CHARGE {
+                    prefs.set(Field::BatterySort, 1);
+                    prefs.set(Field::BatteryLimit, 1);
+                    Widget::Batteries
+                } else {
+                    Widget::parse(key).filter(|w| *w != Widget::Hardware)?
+                }
             };
         let id = self
             .entries
@@ -714,6 +779,7 @@ impl Settings {
             entries,
             panels: Panel::defaults(),
             selections: BTreeMap::new(),
+            known_devices: None,
         }
     }
     fn decode(text: &str) -> Self {
@@ -724,11 +790,16 @@ impl Settings {
         }
         let mut entries = Vec::new();
         let mut selections = BTreeMap::new();
+        let mut known_devices = None;
         let mut panels = Panel::defaults();
         let mut strips = Vec::new();
         let mut empty_panels = false;
         let mut names = BTreeMap::<usize, String>::new();
         for line in lines {
+            if let Some(ids) = line.strip_prefix("known-devices ") {
+                known_devices = serde_json::from_str(ids).ok();
+                continue;
+            }
             if let Some(value) = line.strip_prefix("language ") {
                 language = crate::language::Preference::parse(value).unwrap_or_default();
                 continue;
@@ -883,6 +954,7 @@ impl Settings {
             entries,
             panels,
             selections,
+            known_devices,
         }
     }
     pub(crate) fn encode(&self) -> String {
@@ -937,6 +1009,14 @@ impl Settings {
                 write!(text, " disk={id}").unwrap();
             }
             text.push('\n');
+        }
+        if let Some(known) = &self.known_devices {
+            writeln!(
+                text,
+                "known-devices {}",
+                serde_json::to_string(known).unwrap()
+            )
+            .unwrap();
         }
         for (id, ids) in &self.selections {
             writeln!(
@@ -993,7 +1073,7 @@ impl Settings {
                 widget
             })
             .collect();
-        json!({"language": self.language.key(), "panels": panels, "widgets": widgets})
+        json!({"language": self.language.key(), "panels": panels, "widgets": widgets, "knownDevices": self.known_devices})
     }
 
     pub fn from_json(value: &Value) -> Option<Self> {
@@ -1073,6 +1153,7 @@ impl Settings {
             panels,
             entries,
             selections,
+            known_devices: serde_json::from_value(value["knownDevices"].clone()).ok()?,
         })
     }
     pub fn remove(&mut self, index: usize) -> Entry {
@@ -1173,15 +1254,87 @@ impl Settings {
         }
         Some(u32::from(start != 0))
     }
-    pub fn shows_device(&self, device: &str, legacy_visible: bool) -> bool {
-        self.entries.iter().any(|e| {
-            e.enabled
-                && e.widget == Widget::Batteries
-                && self
-                    .selections
-                    .get(&e.id)
-                    .map_or(legacy_visible, |ids| ids.contains(device))
+    pub fn initialize_device_history(&mut self, order: &crate::order::Order) -> bool {
+        if self.known_devices.is_some() || self.selections.is_empty() {
+            return false;
+        }
+        self.known_devices = Some(order.known_ids());
+        true
+    }
+
+    pub fn remember_devices(&mut self, mut known: BTreeSet<String>) {
+        if let Some(previous) = &self.known_devices {
+            for entry in &self.entries {
+                if entry.prefs.key(Field::BatteryAutoAdd) == "on"
+                    && let Some(ids) = self.selections.get_mut(&entry.id)
+                {
+                    ids.extend(known.difference(previous).cloned());
+                }
+            }
+            known.extend(previous.iter().cloned());
+        }
+        self.known_devices = Some(known);
+    }
+
+    pub fn set_auto_add(&mut self, at: usize, index: usize, order: &crate::order::Order) {
+        self.remember_devices(order.known_ids());
+        let entry = &mut self.entries[at];
+        self.selections
+            .entry(entry.id)
+            .or_insert_with(|| order.visible_ids());
+        entry.prefs.set(Field::BatteryAutoAdd, index);
+    }
+
+    pub fn device_selected(&self, e: &Entry, id: &str, visible: bool) -> bool {
+        self.selections.get(&e.id).map_or(visible, |ids| {
+            ids.contains(id)
+                || (e.prefs.key(Field::BatteryAutoAdd) == "on"
+                    && self
+                        .known_devices
+                        .as_ref()
+                        .is_some_and(|known| !known.contains(id)))
         })
+    }
+
+    pub fn battery_devices(
+        &self,
+        e: &Entry,
+        devices: &[Device],
+        visible: impl Fn(&str) -> bool,
+    ) -> Vec<usize> {
+        let mut selected: Vec<_> = devices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                let level = d.level?;
+                self.device_selected(e, &d.id, visible(&d.id))
+                    .then_some((i, level))
+            })
+            .collect();
+        match e.prefs.key(Field::BatterySort) {
+            "ascending" => selected.sort_by_key(|&(_, level)| level),
+            "descending" => selected.sort_by_key(|&(_, level)| std::cmp::Reverse(level)),
+            _ => {}
+        }
+        if let Ok(limit) = e.prefs.key(Field::BatteryLimit).parse() {
+            selected.truncate(limit);
+        }
+        selected.into_iter().map(|(i, _)| i).collect()
+    }
+
+    pub fn visible_battery_devices<'a>(
+        &self,
+        devices: &'a [Device],
+        visible: impl Fn(&str) -> bool,
+    ) -> Vec<&'a Device> {
+        let mut seen = BTreeSet::new();
+        self.entries
+            .iter()
+            .filter(|e| e.enabled && e.widget == Widget::Batteries)
+            .flat_map(|e| self.battery_devices(e, devices, &visible))
+            .filter(|&i| seen.insert(i))
+            .map(|i| &devices[i])
+            .collect()
     }
     pub fn battery(&self) -> Preferences {
         self.entries
@@ -1243,6 +1396,88 @@ mod tests {
         assert_eq!(settings.place(id, 0, Slot::Upper, None, Some(3)), None);
         settings.place(id, 0, Slot::Full, Some(3), None).unwrap();
         assert_eq!(settings.entries[1..], previous.entries);
+        assert_eq!(Settings::decode(&settings.encode()), settings);
+        assert_eq!(Settings::from_json(&settings.to_json()), Some(settings));
+    }
+
+    #[test]
+    fn new_device_policy_preserves_existing_choices_across_toggles_and_reload() {
+        let mut settings = Settings::decode(
+            "layout 2\n1 batteries right on\n2 batteries right on battery-sort=ascending\nselection 2 [\"mouse\"]",
+        );
+        let order = |ids: &[&str]| {
+            crate::order::Order::from_json(&json!(
+                ids.iter()
+                    .map(
+                        |id| json!({"id": id, "hiddenName": (*id == "hidden").then_some("Hidden")})
+                    )
+                    .collect::<Vec<_>>()
+            ))
+            .unwrap()
+        };
+        let initial = order(&["mouse", "keyboard", "hidden"]);
+        assert!(settings.initialize_device_history(&initial));
+        let selected = |s: &Settings, group: usize, id: &str| {
+            s.device_selected(&s.entries[group], id, initial.is_visible(id))
+        };
+        assert!(
+            settings
+                .entries
+                .iter()
+                .all(|e| e.prefs.key(Field::BatteryAutoAdd) == "on")
+        );
+        assert!(!selected(&settings, 0, "hidden"));
+        assert!(!selected(&settings, 1, "keyboard"));
+        assert!(selected(&settings, 1, "mouse"));
+
+        settings.set_auto_add(0, 0, &initial);
+        assert!(!selected(&settings, 0, "new"));
+        assert!(selected(&settings, 1, "new"));
+        let discovered = order(&["mouse", "keyboard", "hidden", "new"]);
+        settings.set_auto_add(1, 0, &discovered);
+        assert!(selected(&settings, 1, "new"));
+        settings.set_auto_add(0, 1, &discovered);
+        assert!(!selected(&settings, 0, "new"));
+        assert!(selected(&settings, 0, "next"));
+        assert!(!selected(&settings, 1, "next"));
+        assert!(!selected(&settings, 0, "hidden"));
+        settings
+            .remember_devices(order(&["mouse", "keyboard", "hidden", "new", "next"]).known_ids());
+        settings.selections.get_mut(&1).unwrap().remove("next");
+        let restored = Settings::decode(&settings.encode());
+        assert!(!selected(&restored, 0, "next"));
+        assert!(selected(&restored, 0, "another"));
+        assert_eq!(Settings::from_json(&restored.to_json()), Some(settings));
+    }
+
+    #[test]
+    fn charge_settings_round_trip_alongside_a_previous_layout() {
+        let mut settings = Settings::decode(
+            "layout 2\n3 batteries right on slot=full battery-display=level battery-two-rows=on battery-click=none\nselection 3 [\"mouse\"]",
+        );
+        let previous = settings.entries[0];
+        assert_eq!(previous.prefs.key(Field::BatterySort), "manual");
+        assert!(!previous.editable_fields().any(|f| f == Field::BatterySort));
+        assert_eq!(previous.prefs.key(Field::BatteryLimit), "all");
+        settings.add(BATTERIES_BY_CHARGE, None, 1).unwrap();
+        assert!(
+            settings.entries[1]
+                .editable_fields()
+                .any(|f| f == Field::BatterySort)
+        );
+        assert_eq!(
+            Field::BatterySort
+                .editor_choices()
+                .map(|(i, (key, _))| (i, key))
+                .collect::<Vec<_>>(),
+            [(1, "ascending"), (2, "descending")]
+        );
+        let prefs = &mut settings.entries[1].prefs;
+        assert_eq!(prefs.key(Field::BatterySort), "ascending");
+        assert_eq!(prefs.key(Field::BatteryLimit), "1");
+        prefs.set(Field::BatterySort, 2);
+        prefs.set(Field::BatteryLimit, 3);
+        assert_eq!(settings.entries[0], previous);
         assert_eq!(Settings::decode(&settings.encode()), settings);
         assert_eq!(Settings::from_json(&settings.to_json()), Some(settings));
     }

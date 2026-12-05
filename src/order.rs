@@ -155,6 +155,10 @@ impl Order {
             .collect()
     }
 
+    pub fn known_ids(&self) -> std::collections::BTreeSet<String> {
+        self.entries.iter().map(|e| e.id.clone()).collect()
+    }
+
     pub fn is_visible(&self, id: &str) -> bool {
         !self
             .entries

@@ -150,14 +150,13 @@ fn card(
     let mut fields: Vec<_> = entry
         .editable_fields()
         .map(|field| {
-            let choices: Vec<_> = field
-                .choices()
-                .iter()
-                .map(|&(key, label)| json!({"key":key,"label":crate::language::label(label)}))
+            let selected = field.editor_choices().position(|(index, _)| index == entry.prefs.index(field)).unwrap();
+            let choices: Vec<_> = field.editor_choices()
+                .map(|(_, (key, label))| json!({"key":key,"label":crate::language::label(label)}))
                 .collect();
-            json!({"key":field.key(),"label":field.label(),"selected":entry.prefs.index(field),
+            json!({"key":field.key(),"label":field.label(),"selected":selected,
                 "hidden":field==Field::BatteryTwoRows && entry.prefs.charge_below(),
-                "checkbox":matches!(field, Field::Icon|Field::BatteryTwoRows|Field::MusicCover|Field::MusicText),"choices":choices})
+                "checkbox":matches!(field, Field::Icon|Field::BatteryTwoRows|Field::BatteryAutoAdd|Field::MusicCover|Field::MusicText),"choices":choices})
         })
         .collect();
     let mut label = entry.label();
@@ -215,10 +214,10 @@ fn card(
         },
         _ => widget.glyph(),
     };
-    json!({"slot":entry.slot.key(),"battery":widget==Widget::Batteries,"spacer":widget==Widget::Spacer,"fullHeightOnly":widget.full_height_only(),"preview":preview,
+    json!({"slot":entry.slot.key(),"battery":widget==Widget::Batteries,"sortedBattery":entry.sorted_battery(),"spacer":widget==Widget::Spacer,"fullHeightOnly":widget.full_height_only(),"preview":preview,
            "key":entry.id.to_string(),"label":label,"glyph":glyph,
             "panel":entry.panel,"enabled":entry.enabled,"fields":fields,
-            "devices":(widget==Widget::Batteries).then(||devices.iter().map(|d|json!({"id":d.id,"name":d.name,"visible":settings.selections.get(&entry.id).map_or(d.visible, |ids| ids.contains(&d.id))})).collect::<Vec<_>>())})
+            "devices":(widget==Widget::Batteries).then(||devices.iter().map(|d|json!({"id":d.id,"name":d.name,"visible":settings.device_selected(&entry, &d.id, d.visible)})).collect::<Vec<_>>())})
 }
 
 fn snapshot(
@@ -249,6 +248,16 @@ fn snapshot(
                 for (_, (reading, caption)) in Entry::library_readings(key) {
                     library.push(json!({"key":key, "label":crate::language::label(label), "reading":{"key":reading,"label":crate::language::label(caption)}}));
                 }
+            }
+        } else if widget == Widget::Batteries {
+            for (key, label) in [
+                (widget.key(), widget.label()),
+                (
+                    crate::widgets::BATTERIES_BY_CHARGE,
+                    crate::language::label("Устройства по заряду"),
+                ),
+            ] {
+                library.push(json!({"key":key, "label":label, "group":crate::language::pick("Batteries", "Заряд")}));
             }
         } else {
             library.push(json!({"key":widget.key(),"label":widget.label()}));
@@ -317,8 +326,10 @@ fn change(s: &mut Settings, cmd: &Value) -> io::Result<()> {
             s.panels.push(crate::widgets::Panel::new(id, true));
         }
         Some("panel-clone") => {
-            let devices = crate::order::Order::load().visible_ids();
-            s.clone_panel(panel_id(cmd)?, &devices).ok_or_else(bad)?;
+            let order = crate::order::Order::load();
+            s.remember_devices(order.known_ids());
+            s.clone_panel(panel_id(cmd)?, &order.visible_ids())
+                .ok_or_else(bad)?;
         }
         Some("panel-remove") => s.remove_panel(panel_id(cmd)?).ok_or_else(bad)?,
         Some("panel") => {
@@ -367,6 +378,9 @@ fn change(s: &mut Settings, cmd: &Value) -> io::Result<()> {
                 .as_str()
                 .and_then(|v| v.parse().ok())
                 .ok_or_else(bad)?;
+            let mut known = crate::order::Order::load().known_ids();
+            known.insert(key.into());
+            s.remember_devices(known);
             let ids = s.selections.get_mut(&group).ok_or_else(bad)?;
             if flag()? {
                 ids.insert(key.into());
@@ -375,8 +389,19 @@ fn change(s: &mut Settings, cmd: &Value) -> io::Result<()> {
             }
         }
         Some("add") => {
-            s.add(key, cmd["value"].as_str(), panel_id(cmd)?)
+            let batteries = matches!(key, "batteries" | crate::widgets::BATTERIES_BY_CHARGE);
+            let order = batteries.then(crate::order::Order::load);
+            if let Some(order) = &order {
+                s.remember_devices(order.known_ids());
+            }
+            let id = s
+                .add(key, cmd["value"].as_str(), panel_id(cmd)?)
                 .ok_or_else(bad)?;
+            if key == crate::widgets::BATTERIES_BY_CHARGE
+                && let Some(ids) = s.selections.get_mut(&id)
+            {
+                *ids = order.unwrap().visible_ids();
+            }
         }
         Some("remove" | "toggle" | "option" | "move") => {
             let id = id()?;
@@ -419,12 +444,15 @@ fn change(s: &mut Settings, cmd: &Value) -> io::Result<()> {
                             .editable_fields()
                             .find(|f| f.key() == field)
                             .ok_or_else(bad)?;
-                        let index = f
-                            .choices()
-                            .iter()
-                            .position(|v| v.0 == value)
+                        let (index, _) = f
+                            .editor_choices()
+                            .find(|(_, (key, _))| *key == value)
                             .ok_or_else(bad)?;
-                        e.prefs.set(f, index);
+                        if f == Field::BatteryAutoAdd {
+                            s.set_auto_add(at, index, &crate::order::Order::load());
+                        } else {
+                            e.prefs.set(f, index);
+                        }
                     }
                 }
             }
