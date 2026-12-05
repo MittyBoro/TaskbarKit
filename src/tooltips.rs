@@ -1,4 +1,4 @@
-use crate::widgets::Tile;
+use crate::widgets::{Settings, Tile};
 use crate::{
     devices::Device,
     paint,
@@ -124,6 +124,8 @@ impl Tooltips {
         layout: Option<&Layout>,
         devices: &[Device],
         readings: &[paint::Reading],
+        settings: &Settings,
+        folds: Option<&crate::fold::ScreenFolds>,
     ) {
         if self.window.is_null() {
             return;
@@ -159,7 +161,8 @@ impl Tooltips {
                     0,
                     dip(320, layout.dpi) as isize,
                 );
-                let mut add = |rect: RECT, text: &str| {
+                let mut add = |mut rect: RECT, text: &str| {
+                    rect.right = rect.right.min(layout.width);
                     if rect.left >= rect.right || rect.top >= rect.bottom {
                         return;
                     }
@@ -171,10 +174,11 @@ impl Tooltips {
                     self.labels.push(label);
                 };
                 for cell in &layout.cells {
-                    if cell.opacity < 255 {
+                    if cell.opacity < 255 || cell.x >= layout.width {
                         continue;
                     }
-                    let text = match cell.tile {
+                    let divider = settings.divider_for(cell.tile);
+                    let mut text = match cell.tile {
                         Tile::Fold(_, turn) => if turn >= 128 {
                             crate::language::pick(
                                 "Show widgets to the right",
@@ -187,10 +191,12 @@ impl Tooltips {
                             )
                         }
                         .into(),
-                        Tile::Spacer(_) => continue,
+                        Tile::Spacer(_) | Tile::Divider(_) => continue,
                         Tile::Widget(n) | Tile::Compact(n, _) => {
                             let Some(r) = readings.get(n) else { continue };
-                            if let Some(music) = &r.music {
+                            if let Some(music) = &r.music
+                                && divider.is_none()
+                            {
                                 let geometry = music.geometry(*cell, layout.dpi);
                                 add(geometry.track, &r.tip);
                                 for control in crate::music::Control::ALL {
@@ -215,6 +221,23 @@ impl Tooltips {
                             )
                         }
                     };
+                    if let Some(id) = divider {
+                        let hint = if folds.is_some_and(|f| f.folded.contains(&id)) {
+                            crate::language::pick(
+                                "Show widgets to the right",
+                                "Показать виджеты справа",
+                            )
+                        } else {
+                            crate::language::pick(
+                                "Hide widgets to the right",
+                                "Скрыть виджеты справа",
+                            )
+                        };
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(hint);
+                    }
                     add(cell.rect(), &text);
                 }
             }

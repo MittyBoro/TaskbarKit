@@ -1,6 +1,7 @@
 use crate::widgets::{Align, Preferences, Slot, Tile};
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::*;
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -15,40 +16,115 @@ pub fn shell() -> HWND {
     unsafe { FindWindowW(w!("Shell_TrayWnd"), null()) }
 }
 
-#[derive(Hash, Eq, PartialEq)]
-struct ButtonArea {
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+pub struct ButtonArea {
     bar: isize,
     bounds: [i32; 4],
     tray_left: i32,
     dpi: u32,
 }
 
-#[derive(Default)]
-pub struct TaskbarButtons {
-    edges: HashMap<ButtonArea, (i32, i32)>,
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct ButtonBounds {
+    apps: Option<(i32, i32)>,
+    tray_left: Option<i32>,
 }
 
-impl TaskbarButtons {
-    pub fn scan(&mut self) -> Vec<(isize, (i32, i32))> {
-        let previous = std::mem::take(&mut self.edges);
-        screens()
-            .into_iter()
-            .filter_map(|screen| {
-                let bar = screen.bar;
-                let bounds = rect(bar)?;
-                let tray = tray_rect(bar, bounds);
-                let area = ButtonArea {
-                    bar: bar as isize,
-                    bounds: [bounds.left, bounds.top, bounds.right, bounds.bottom],
-                    tray_left: tray.left,
-                    dpi: screen.dpi,
-                };
-                // Explorer can expose no buttons while its taskbar context menu is open.
-                let edges = button_bounds(bar, tray).or_else(|| previous.get(&area).copied())?;
-                self.edges.insert(area, edges);
-                Some((bar as isize, edges))
-            })
-            .collect()
+pub type ButtonSnapshot = HashMap<ButtonArea, ButtonBounds>;
+
+pub fn scan_buttons(previous: &ButtonSnapshot) -> ButtonSnapshot {
+    let primary = shell();
+    screens()
+        .into_iter()
+        .filter_map(|screen| {
+            let bar = screen.bar;
+            let bounds = rect(bar)?;
+            let tray = tray_rect(bar, bounds, None);
+            let area = ButtonArea {
+                bar: bar as isize,
+                bounds: [bounds.left, bounds.top, bounds.right, bounds.bottom],
+                tray_left: tray.left,
+                dpi: screen.dpi,
+            };
+            // Explorer can expose no buttons while its taskbar context menu is open.
+            let prior = previous.get(&area).copied().unwrap_or_default();
+            let mut edges = button_bounds(bar, bounds).unwrap_or_default();
+            edges.apps = edges.apps.or(prior.apps);
+            if bar != primary {
+                // Keep the notification slot reserved when Explorer hides the bell.
+                edges.tray_left = edges.tray_left.into_iter().chain(prior.tray_left).min();
+            }
+            if edges.apps.is_none() && edges.tray_left.is_none() {
+                return None;
+            }
+            Some((area, edges))
+        })
+        .collect()
+}
+
+const RESIZE_DURATION: Duration = Duration::from_millis(240);
+
+struct ButtonMotion {
+    from: Option<(i32, i32)>,
+    target: ButtonBounds,
+    start: Instant,
+}
+
+impl ButtonMotion {
+    fn moving(&self, now: Instant) -> bool {
+        self.from != self.target.apps && now.duration_since(self.start) < RESIZE_DURATION
+    }
+
+    fn sample(&self, now: Instant) -> ButtonBounds {
+        let (Some((a, b)), Some((c, d))) = (self.from, self.target.apps) else {
+            return self.target;
+        };
+        if !self.moving(now) {
+            return self.target;
+        }
+        let t = now.duration_since(self.start).as_secs_f32() / RESIZE_DURATION.as_secs_f32();
+        let eased = t * t * (3.0 - 2.0 * t);
+        let lerp = |from: i32, to: i32| from + ((to - from) as f32 * eased).round() as i32;
+        ButtonBounds {
+            apps: Some((lerp(a, c), lerp(b, d))),
+            ..self.target
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AnimatedButtons(HashMap<ButtonArea, ButtonMotion>);
+
+impl AnimatedButtons {
+    pub fn update(&mut self, snapshot: ButtonSnapshot, now: Instant, animate: bool) {
+        let mut previous = std::mem::take(&mut self.0);
+        for (area, target) in snapshot {
+            let motion = match previous.remove(&area) {
+                Some(old) if animate && old.target == target => old,
+                Some(old) if animate && target.apps.is_some() => ButtonMotion {
+                    from: old.sample(now).apps.or(target.apps),
+                    target,
+                    start: now,
+                },
+                _ => ButtonMotion {
+                    from: target.apps,
+                    target,
+                    start: now,
+                },
+            };
+            self.0.insert(area, motion);
+        }
+    }
+
+    pub fn sample(&self, bar: HWND, now: Instant) -> Option<ButtonBounds> {
+        self.0
+            .iter()
+            .find(|(area, _)| area.bar == bar as isize)
+            .map(|(_, motion)| motion.sample(now))
+    }
+
+    pub fn moving(&self, now: Instant) -> bool {
+        self.0.values().any(|motion| motion.moving(now))
     }
 }
 
@@ -201,18 +277,27 @@ pub fn screens() -> Vec<Screen> {
             .collect()
     }
 }
-fn tray_rect(bar: HWND, bounds: RECT) -> RECT {
+fn tray_rect(bar: HWND, bounds: RECT, measured: Option<i32>) -> RECT {
     unsafe {
         [w!("TrayNotifyWnd"), w!("ClockButton")]
             .into_iter()
             .find_map(|class| rect(FindWindowExW(bar, null_mut(), class, null())))
+            .map(|r| RECT {
+                left: measured.map_or(r.left, |x| x.min(r.left)),
+                ..r
+            })
+            .or_else(|| {
+                measured
+                    .filter(|&x| (bounds.left..bounds.right).contains(&x))
+                    .map(|left| RECT { left, ..bounds })
+            })
             .unwrap_or(RECT {
                 left: (bounds.right - dip(90, GetDpiForWindow(bar).max(96))).max(bounds.left),
                 ..bounds
             })
     }
 }
-fn button_bounds(taskbar: HWND, tray_rect: RECT) -> Option<(i32, i32)> {
+fn button_bounds(taskbar: HWND, bar: RECT) -> Option<ButtonBounds> {
     unsafe {
         let uia: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -221,6 +306,7 @@ fn button_bounds(taskbar: HWND, tray_rect: RECT) -> Option<(i32, i32)> {
             .ok()?;
         let cache = uia.CreateCacheRequest().ok()?;
         cache.AddProperty(UIA_ControlTypePropertyId).ok()?;
+        cache.AddProperty(UIA_ClassNamePropertyId).ok()?;
         cache.AddProperty(UIA_BoundingRectanglePropertyId).ok()?;
         let elements = root
             .FindAllBuildCache(
@@ -229,11 +315,32 @@ fn button_bounds(taskbar: HWND, tray_rect: RECT) -> Option<(i32, i32)> {
                 &cache,
             )
             .ok()?;
-        let mut bounds: Option<(i32, i32)> = None;
+        let mut apps = Vec::new();
+        let mut tray_left: Option<i32> = None;
         for i in 0..elements.Length().ok()? {
             let Ok(el) = elements.GetElement(i) else {
                 continue;
             };
+            let Ok(r) = el.CachedBoundingRectangle() else {
+                continue;
+            };
+            if r.right <= r.left
+                || r.left < bar.left
+                || r.right > bar.right
+                || r.bottom <= bar.top
+                || r.top >= bar.bottom
+            {
+                continue;
+            }
+            // The secondary XAML taskbar exposes the clock and bell as SystemTray
+            // elements even when it has neither a TrayNotifyWnd nor a ClockButton HWND.
+            if el
+                .CachedClassName()
+                .is_ok_and(|name| name.to_string().starts_with("SystemTray."))
+            {
+                tray_left = Some(tray_left.map_or(r.left, |x| x.min(r.left)));
+                continue;
+            }
             let interactive = [
                 UIA_ButtonControlTypeId,
                 UIA_ListItemControlTypeId,
@@ -248,20 +355,14 @@ fn button_bounds(taskbar: HWND, tray_rect: RECT) -> Option<(i32, i32)> {
             {
                 continue;
             }
-            if let Ok(r) = el.CachedBoundingRectangle() {
-                if r.right > r.left
-                    // XAML can start the first tray button one physical pixel
-                    // before TrayNotifyWnd at fractional display scales.
-                    && r.right <= tray_rect.left
-                    && r.bottom > tray_rect.top
-                    && r.top < tray_rect.bottom
-                {
-                    let (first, last) = bounds.unwrap_or((r.left, r.right));
-                    bounds = Some((first.min(r.left), last.max(r.right)));
-                }
-            }
+            apps.push((r.left, r.right));
         }
-        bounds
+        let edge = tray_rect(taskbar, bar, tray_left).left;
+        let apps = apps
+            .into_iter()
+            .filter(|&(_, right)| right <= edge)
+            .reduce(|(first, last), (left, right)| (first.min(left), last.max(right)));
+        (apps.is_some() || tray_left.is_some()).then_some(ButtonBounds { apps, tray_left })
     }
 }
 
@@ -382,16 +483,20 @@ pub fn covers_strip(layout: &Layout, surface: HWND, bar: HWND) -> bool {
     if bar.is_null() {
         return false;
     }
-    layout.cells.iter().any(|cell| {
-        let point = POINT {
-            x: layout.x + cell.x + cell.width / 2,
-            y: layout.y + cell.y + cell.height / 2,
-        };
-        unsafe {
-            let hit = WindowFromPoint(point);
-            hit != surface && GetAncestor(hit, GA_ROOT) == bar
-        }
-    })
+    layout
+        .cells
+        .iter()
+        .filter(|cell| cell.x < layout.width)
+        .any(|cell| {
+            let point = POINT {
+                x: layout.x + cell.x + cell.width.min(layout.width - cell.x) / 2,
+                y: layout.y + cell.y + cell.height / 2,
+            };
+            unsafe {
+                let hit = WindowFromPoint(point);
+                hit != surface && GetAncestor(hit, GA_ROOT) == bar
+            }
+        })
 }
 
 pub fn positions(
@@ -399,7 +504,7 @@ pub fn positions(
     panels: &[Vec<(usize, Align)>; 2],
     zones: &[Vec<(Tile, i32)>; 2],
     dpi: u32,
-    buttons: Option<(i32, i32)>,
+    buttons: Option<ButtonBounds>,
     prefs: Preferences,
 ) -> Option<(Option<Layout>, Option<Layout>)> {
     let [left_widths, device_widths] = zones;
@@ -422,7 +527,7 @@ pub fn positions(
         let t = if bar.is_null() {
             RECT { left: b.right, ..b }
         } else {
-            tray_rect(bar, b)
+            tray_rect(bar, b, buttons.and_then(|b| b.tray_left))
         };
         // Auto-hide moves the taskbar almost entirely outside its monitor.
         if b.bottom.min(m.bottom) - b.top.max(m.top) < dip(8, dpi)
@@ -474,40 +579,45 @@ pub fn positions(
             (middle, middle)
         } else {
             buttons
+                .and_then(|b| b.apps)
                 .or_else(|| apps.map(|r| (r.left, r.right)))
                 .unwrap_or((b.left, t.left))
         };
         let gap = dip(4, dpi);
-        let right = (!device_widths.is_empty()).then(|| {
-            let mut l = arrange(device_widths, b, t, m, dpi, last, prefs);
-            if b.right - b.left > b.bottom - b.top {
-                let start = if l.on_bar { last + gap } else { middle + gap };
-                align_panels(&mut l, start, t.left - gap, &panels[1]);
-            }
-            if bar.is_null() {
-                l.on_bar = false;
-            }
-            l
-        });
-        let left_limit = right
-            .as_ref()
-            .filter(|l| l.on_bar)
-            .map_or(first, |l| first.min(l.x));
+        if b.right - b.left >= b.bottom - b.top {
+            let start = b.left.max(m.left) + gap;
+            let end = t.left.min(b.right).min(m.right) - gap;
+            let left = horizontal_zone(
+                left_widths,
+                &panels[0],
+                b,
+                start,
+                end.min(first - gap),
+                dpi,
+                prefs,
+            );
+            let right = horizontal_zone(
+                device_widths,
+                &panels[1],
+                b,
+                start.max(last + gap),
+                end,
+                dpi,
+                prefs,
+            );
+            let surface = |mut layout: Layout| {
+                layout.on_bar = !bar.is_null();
+                layout
+            };
+            return Some((left.map(surface), right.map(surface)));
+        }
+        let right =
+            (!device_widths.is_empty()).then(|| vertical_zone(device_widths, b, t, m, dpi, prefs));
         if left_widths.is_empty() {
             return Some((None, right));
         }
-        let mut left = left_zone(left_widths, b, t, m, dpi, left_limit, prefs);
-        if b.right - b.left > b.bottom - b.top {
-            let end = if left.on_bar {
-                left_limit.min(t.left) - gap
-            } else {
-                middle - gap
-            };
-            align_panels(&mut left, b.left + gap, end, &panels[0]);
-        }
-        if bar.is_null() {
-            left.on_bar = false;
-        }
+        let mut left = vertical_zone(left_widths, b, t, m, dpi, prefs);
+        left.y = m.top + gap;
         if let Some(r) = &right
             && left.x < r.x + r.width
             && r.x < left.x + left.width
@@ -609,79 +719,70 @@ fn align_columns(layout: &mut Layout, start: i32, end: i32, align: Align) {
     }
 }
 
-fn left_zone(
-    widths: &[(Tile, i32)],
+fn horizontal_zone(
+    tiles: &[(Tile, i32)],
+    panels: &[(usize, Align)],
     bar: RECT,
-    tray: RECT,
-    monitor: RECT,
+    start: i32,
+    end: i32,
     dpi: u32,
-    first_button: i32,
     prefs: Preferences,
-) -> Layout {
-    let gap = dip(4, dpi);
-    let mut l = arrange(widths, bar, tray, monitor, dpi, i32::MIN / 2, prefs);
-    if bar.bottom - bar.top > bar.right - bar.left {
-        l.y = monitor.top + gap;
-        return l;
+) -> Option<Layout> {
+    let available = end - start;
+    if tiles.is_empty() || available <= 0 {
+        return None;
     }
-    l.x = bar.left.max(monitor.left) + gap;
-    if l.x + l.width + gap > first_button.min(tray.left) {
-        l.on_bar = false;
-        l.y = if bar.top - monitor.top > monitor.bottom - bar.bottom {
-            bar.top - gap - l.height
-        } else {
-            bar.bottom + gap
-        };
+    let bar_height = bar.bottom - bar.top;
+    let row = (bar_height - 2 * dip(4, dpi)).clamp(dip(20, dpi), dip(40, dpi));
+    // Keep natural column geometry, including the hidden suffix, for hit testing
+    // and fold animation. The layered window is the horizontal clipping boundary.
+    let (mut cells, width, height) = arrange_cells(tiles, row, i32::MAX, dpi, prefs);
+    if height > bar_height {
+        for cell in &mut cells {
+            let bottom = (cell.y + cell.height) * bar_height / height;
+            cell.y = cell.y * bar_height / height;
+            cell.height = bottom - cell.y;
+        }
     }
-    l
+    let height = height.min(bar_height);
+    let mut layout = Layout {
+        x: start,
+        y: bar.top + (bar_height - height) / 2,
+        width: width.min(available),
+        height,
+        cells,
+        dpi,
+        on_bar: true,
+    };
+    if width <= available {
+        align_panels(&mut layout, start, end, panels);
+    }
+    Some(layout)
 }
 
-fn arrange(
-    widths: &[(Tile, i32)],
+fn vertical_zone(
+    tiles: &[(Tile, i32)],
     bar: RECT,
     tray: RECT,
     monitor: RECT,
     dpi: u32,
-    edge: i32,
     prefs: Preferences,
 ) -> Layout {
     let gap = dip(4, dpi);
-    let vertical = bar.bottom - bar.top > bar.right - bar.left;
-    let row = if vertical {
-        dip(40, dpi)
-    } else {
-        (bar.bottom - bar.top - 2 * gap).clamp(dip(20, dpi), dip(40, dpi))
-    };
     let limit = (monitor.right - monitor.left - gap * 2).max(1);
-    let (cells, width, height) = arrange_cells(widths, row, limit, dpi, prefs);
-    let right = if vertical {
-        monitor.right - gap
-    } else {
-        tray.left - gap
-    };
-    let mut x = (right - width).max(monitor.left + gap);
-    let y = if vertical {
-        x = if bar.left == monitor.left {
+    let (cells, width, height) = arrange_cells(tiles, dip(40, dpi), limit, dpi, prefs);
+    Layout {
+        x: if bar.left == monitor.left {
             bar.right + gap
         } else {
             bar.left - width - gap
-        };
-        (tray.top - height).max(monitor.top)
-    } else if x >= edge + gap && height <= bar.bottom - bar.top {
-        bar.top + (bar.bottom - bar.top - height) / 2
-    } else if bar.top - monitor.top > monitor.bottom - bar.bottom {
-        bar.top - height - gap
-    } else {
-        bar.bottom + gap
-    };
-    Layout {
-        x,
-        y,
+        },
+        y: (tray.top - height).max(monitor.top),
         width,
         height,
         cells,
         dpi,
-        on_bar: !vertical && y >= bar.top && y + height <= bar.bottom,
+        on_bar: false,
     }
 }
 
@@ -900,10 +1001,18 @@ mod tests {
                 top: 1080 - dip(41, dpi),
                 ..monitor
             };
-            let tray = RECT { left: 1600, ..bar };
             let mut prefs = Preferences::default();
             prefs.set(crate::widgets::Field::BatteryTwoRows, 1);
-            let layout = arrange(&tiles, bar, tray, monitor, dpi, 800, prefs);
+            let layout = horizontal_zone(
+                &tiles,
+                &[(tiles.len(), Align::Right)],
+                bar,
+                800,
+                1600,
+                dpi,
+                prefs,
+            )
+            .unwrap();
             let [widget, first, second, last] = layout.cells[..] else {
                 panic!()
             };
@@ -949,15 +1058,16 @@ mod tests {
                 top: 1080 - dip(40, dpi),
                 ..m
             };
-            let l = arrange(
+            let l = horizontal_zone(
                 &tiles,
+                &[(tiles.len(), Align::Right)],
                 bar,
-                RECT { left: 1600, ..bar },
-                m,
-                dpi,
                 800,
+                1600,
+                dpi,
                 Preferences::default(),
-            );
+            )
+            .unwrap();
             let c = &l.cells;
             assert_eq!(c[0].x, c[1].x);
             assert!(c[1].contains(c[0].x, c[0].height));
@@ -971,61 +1081,83 @@ mod tests {
     }
 
     #[test]
-    fn strip_moves_above_only_when_needed() {
-        let m = RECT {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1080,
+    fn button_changes_retarget_from_the_visible_edges_and_stop_at_the_destination() {
+        let area = ButtonArea {
+            bar: 1,
+            bounds: [-1920, 1000, 0, 1080],
+            tray_left: -100,
+            dpi: 120,
         };
-        let b = RECT { top: 1032, ..m };
-        let t = RECT { left: 1600, ..b };
-        let normal = arrange(
-            &widths(&[57, 48, 48]),
-            b,
-            t,
-            m,
-            96,
-            1200,
-            Preferences::default(),
-        );
-        let weather = left_zone(
-            &widths(&[140, 80]),
-            b,
-            t,
-            m,
-            96,
-            650,
-            Preferences::default(),
-        );
-        assert_eq!(weather.cells[1].x, 141);
-        assert!(weather.on_bar && weather.x == 4 && weather.x + weather.width < normal.x);
-        let occupied = left_zone(&widths(&[140, 80]), b, t, m, 96, 8, Preferences::default());
-        assert!(!occupied.on_bar && occupied.y + occupied.height <= b.top);
-        assert_eq!(normal.width, 155);
-        assert!(!normal.cells.iter().any(|c| c.contains(57, 10)));
-        assert!(normal.cells[1].contains(58, 10));
-        assert_eq!(normal.x + normal.width, 1596);
-        assert!(normal.y >= b.top && normal.y + normal.height <= b.bottom);
-        let crowded = arrange(
-            &widths(&[57, 48, 48]),
-            b,
-            t,
-            m,
-            96,
-            1500,
-            Preferences::default(),
-        );
-        assert!(crowded.y + crowded.height < b.top);
-        let many = arrange(
-            &widths(&[80; 40]),
-            b,
-            t,
-            m,
-            144,
-            1500,
-            Preferences::default(),
-        );
-        assert!(many.height > many.cells[0].height && many.x + many.width <= m.right);
+        let hwnd = area.bar as HWND;
+        let mut edges = AnimatedButtons::default();
+        let now = Instant::now();
+        let set = |a, b| {
+            HashMap::from([(
+                area,
+                ButtonBounds {
+                    apps: Some((a, b)),
+                    tray_left: Some(-100),
+                },
+            )])
+        };
+        edges.update(set(-1200, -600), now, true);
+        assert!(!edges.moving(now));
+        edges.update(set(-1300, -500), now, true);
+        let half = now + RESIZE_DURATION / 2;
+        assert_eq!(edges.sample(hwnd, half).unwrap().apps, Some((-1250, -550)));
+        edges.update(set(-1300, -500), half, true);
+        assert_eq!(edges.sample(hwnd, half).unwrap().apps, Some((-1250, -550)));
+        edges.update(set(-1200, -600), half, true);
+        assert_eq!(edges.sample(hwnd, half).unwrap().apps, Some((-1250, -550)));
+        let end = half + RESIZE_DURATION;
+        assert!(!edges.moving(end));
+        assert_eq!(edges.sample(hwnd, end).unwrap().apps, Some((-1200, -600)));
+        edges.update(set(-1400, -400), end, false);
+        assert_eq!(edges.sample(hwnd, end).unwrap().apps, Some((-1400, -400)));
+        assert!(!edges.moving(end));
+    }
+
+    #[test]
+    fn horizontal_overflow_uses_exactly_the_available_width_without_wrapping() {
+        for dpi in [96, 120, 144, 192] {
+            for top in [-1080, 0, 1020] {
+                let bar = RECT {
+                    left: -1920,
+                    right: 0,
+                    top,
+                    bottom: top + dip(48, dpi),
+                };
+                let tiles = widths(&[57, 48, 48]);
+                for align in [
+                    Align::Left,
+                    Align::Center,
+                    Align::Right,
+                    Align::Between,
+                    Align::Evenly,
+                ] {
+                    let zone = |end| {
+                        horizontal_zone(
+                            &tiles,
+                            &[(tiles.len(), align)],
+                            bar,
+                            -400,
+                            end,
+                            dpi,
+                            Preferences::default(),
+                        )
+                    };
+                    assert!(zone(-400).is_none());
+                    let crowded = zone(-308).unwrap();
+                    assert!(crowded.on_bar);
+                    assert_eq!((crowded.x, crowded.width), (-400, 92));
+                    assert!(crowded.y >= bar.top && crowded.y + crowded.height <= bar.bottom);
+                    assert!(crowded.cells.iter().all(|c| c.y == 0));
+                    assert_eq!(crowded.cells[1].x, 57 + dip(1, dpi));
+                    assert!(crowded.cells[2].x >= crowded.width);
+                    let roomy = zone(-100).unwrap();
+                    assert!(roomy.cells.iter().all(|c| c.x + c.width <= roomy.width));
+                }
+            }
+        }
     }
 }

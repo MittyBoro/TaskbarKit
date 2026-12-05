@@ -2,41 +2,10 @@ use std::{
     ptr, thread,
     time::{Duration, Instant},
 };
-use windows::{
-    Networking::Connectivity::NetworkInformation,
-    Win32::NetworkManagement::{
-        IpHelper::*,
-        Ndis::{IfOperStatusUp, TUNNEL_TYPE_6TO4, TUNNEL_TYPE_ISATAP, TUNNEL_TYPE_TEREDO},
-    },
-    core::GUID,
+use windows::Win32::NetworkManagement::{
+    IpHelper::*,
+    Ndis::{IfOperStatusUp, TUNNEL_TYPE_6TO4, TUNNEL_TYPE_ISATAP, TUNNEL_TYPE_TEREDO},
 };
-
-fn active_row() -> Option<(GUID, MIB_IF_ROW2)> {
-    let adapter = NetworkInformation::GetInternetConnectionProfile()
-        .ok()?
-        .NetworkAdapter()
-        .ok()?
-        .NetworkAdapterId()
-        .ok()?;
-    let mut row = MIB_IF_ROW2::default();
-    unsafe {
-        ConvertInterfaceGuidToLuid(&adapter, &mut row.InterfaceLuid)
-            .ok()
-            .ok()?;
-        GetIfEntry2(&mut row).ok().ok()?;
-    }
-    Some((adapter, row))
-}
-pub fn active_alias() -> Option<String> {
-    let (_, row) = active_row()?;
-    Some(String::from_utf16_lossy(
-        &row.Alias[..row
-            .Alias
-            .iter()
-            .position(|&x| x == 0)
-            .unwrap_or(row.Alias.len())],
-    ))
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {

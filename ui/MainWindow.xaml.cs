@@ -101,7 +101,8 @@ public sealed partial class MainWindow : Window
 
     private MenuFlyoutItem AddItem(string label, string key, string? reading, int panel)
     {
-        var item = new MenuFlyoutItem { Text = label };
+        var item = new MenuFlyoutItem { Text = label,
+            IsEnabled = !(key is "fold" or "divider") || !state!.Cards.Any(c => c.Panel == panel && c.Separator) };
         item.Click += (_, _) => Send(new Edit("add", key, reading, Panel: panel));
         return item;
     }
@@ -120,7 +121,7 @@ public sealed partial class MainWindow : Window
         ImportSettings.Text = Strings.Pick("Import JSON…", "Импортировать JSON…");
         ExportSettings.Text = Strings.Pick("Export JSON", "Экспортировать JSON");
         Sensors.Content = Strings.Pick("Set up sensor access", "Настроить доступ к датчикам");
-        Startup.Content = Strings.Pick("Start TaskbarKit when I sign in", "Запускать TaskbarKit при входе в Windows");
+        Startup.OnContent = Startup.OffContent = Strings.Pick("Start TaskbarKit when I sign in", "Запускать TaskbarKit при входе в Windows");
     }
 
     private void OnLanguageChanged(object sender, SelectionChangedEventArgs args)
@@ -144,7 +145,7 @@ public sealed partial class MainWindow : Window
         bool topology = languageChanged || previous == null || !previous.Monitors.SequenceEqual(next.Monitors) || previous.Start != next.Start
             || !previous.Panels.Select(PanelSignature).SequenceEqual(next.Panels.Select(PanelSignature));
         bool rebuild = topology || previous == null || !previous.Library.SequenceEqual(next.Library)
-            || !previous.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer,c.FullHeightOnly)).SequenceEqual(next.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer,c.FullHeightOnly)));
+            || !previous.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer,c.FullHeightOnly,c.Separator)).SequenceEqual(next.Cards.Select(c => (c.Key,c.Panel,c.Slot,c.Battery,c.Spacer,c.FullHeightOnly,c.Separator)));
         state = next;
         if (previous == null) SettingsMenu.IsEnabled = true;
         LanguagePicker.SelectedIndex = Array.IndexOf(languageKeys, next.Language);
@@ -164,7 +165,7 @@ public sealed partial class MainWindow : Window
         ShowInspector();
         if (!previewRefresh.IsEnabled) previewRefresh.Start();
         Startup.IsEnabled = next.Startup.HasValue;
-        Startup.IsChecked = next.Startup;
+        Startup.IsOn = next.Startup == true;
         if (next.Error != null) ShowError(next.Error);
         else if (next.Message != null) ShowNotice(next.Message, InfoBarSeverity.Success);
         else if (Notice.Severity == InfoBarSeverity.Error) Notice.IsOpen = false;
@@ -252,7 +253,11 @@ public sealed partial class MainWindow : Window
                 BorderThickness=new Thickness(2),
                 BorderBrush=(Brush)Application.Current.Resources[active?"AccentFillColorDefaultBrush":"CardStrokeColorDefaultBrush"],
                 Background=(Brush)Application.Current.Resources[active?"AccentFillColorTertiaryBrush":"ControlFillColorSecondaryBrush"],
-                Child=new TextBlock {Text=text,HorizontalAlignment=HorizontalAlignment.Stretch,TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis}};
+                Child=id < 0
+                    ? new ContentControl { ContentTemplate=(DataTemplate)Page.Resources["StartAndAppsIcons"], Content=text,
+                        IsTabStop=false, HorizontalContentAlignment=HorizontalAlignment.Stretch, VerticalContentAlignment=VerticalAlignment.Center }
+                    : new TextBlock {Text=text,HorizontalAlignment=HorizontalAlignment.Stretch,TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis}};
+            if (id < 0) AutomationProperties.SetName(block.Child, text);
             ToolTipService.SetToolTip(block,id<0 ? text : text+Strings.Pick(" · Double-click to rename", " · Двойное нажатие для переименования"));
             if (id >= 0)
             {
@@ -325,27 +330,38 @@ public sealed partial class MainWindow : Window
         var header=new StackPanel {Orientation=Orientation.Horizontal,Spacing=8};
         section.Children.Add(header);
         section.Children.Insert(0,new TextBlock {Text=PanelName(p.Id),TextWrapping=TextWrapping.Wrap,Style=(Style)Application.Current.Resources["BodyStrongTextBlockStyle"]});
-        var screens=new MenuFlyout();
-        void Scope(string key) => Send(new Edit("panel","screens",System.Text.Json.JsonSerializer.Serialize(key,Protocol.Default.String),Panel:p.Id));
-        var all = new ToggleMenuFlyoutItem {Text=Strings.Pick("All displays", "Все экраны"),IsChecked=p.Scope=="all"};
-        all.Click+=(_,_)=>Scope("all"); screens.Items.Add(all);
-        var primary = new ToggleMenuFlyoutItem {Text=Strings.Pick("Primary display", "Основной экран"),IsChecked=p.Scope=="primary"};
-        primary.Click+=(_,_)=>Scope("primary"); screens.Items.Add(primary);
-        screens.Items.Add(new MenuFlyoutSeparator());
-        foreach(var m in state!.Monitors) {
-            var check=new ToggleMenuFlyoutItem {Text=m.Label,IsChecked=PanelVisible(p,m,state.Monitors)};
-            check.Click+=(_,_)=>{
-                var ids=(p.Scope=="selected" ? p.Screens : state.Monitors.Where(x=>PanelVisible(p,x,state.Monitors)).Select(x=>x.Key)).ToHashSet();
-                if(check.IsChecked) ids.Add(m.Key); else ids.Remove(m.Key);
-                Send(new Edit("panel","screens",System.Text.Json.JsonSerializer.Serialize(ids.ToArray(),Protocol.Default.StringArray),Panel:p.Id));
-            };
-            screens.Items.Add(check);
+        var screenOptions = new StackPanel { Spacing = 4 };
+        var screens = new Flyout { Content = screenOptions };
+        void AddSwitch(string label, bool enabled, Action<bool> change)
+        {
+            var toggle = new ToggleSwitch { OnContent = label, OffContent = label, IsOn = enabled };
+            AutomationProperties.SetName(toggle, label);
+            toggle.Toggled += (_, _) => { screens.Hide(); change(toggle.IsOn); };
+            screenOptions.Children.Add(toggle);
         }
-        // Keep disconnected displays in the selection until the user removes them.
-        foreach(var key in p.Screens.Where(id=>!state.Monitors.Any(m=>m.Key==id))) {
-            var item=new ToggleMenuFlyoutItem {Text=Strings.Pick($"Disconnected display · {key}", $"Отключённый экран · {key}"), IsChecked=true};
-            item.Click+=(_,_)=>Send(new Edit("panel","screens",System.Text.Json.JsonSerializer.Serialize(p.Screens.Where(k=>k!=key).ToArray(),Protocol.Default.StringArray),Panel:p.Id));
-            screens.Items.Add(item);
+        void SelectScreens(string[] ids) => Send(new Edit("panel", "screens",
+            System.Text.Json.JsonSerializer.Serialize(ids, Protocol.Default.StringArray), Panel: p.Id));
+        void SetScope(string scope, bool enabled)
+        {
+            if (enabled)
+                Send(new Edit("panel", "screens", System.Text.Json.JsonSerializer.Serialize(scope, Protocol.Default.String), Panel: p.Id));
+            else
+                SelectScreens([]);
+        }
+        AddSwitch(Strings.Pick("All displays", "Все экраны"), p.Scope == "all", on => SetScope("all", on));
+        AddSwitch(Strings.Pick("Primary display", "Основной экран"), p.Scope == "primary", on => SetScope("primary", on));
+        foreach (var m in state!.Monitors)
+        {
+            AddSwitch(m.Label, PanelVisible(p, m, state.Monitors), on => {
+                var ids = (p.Scope == "selected" ? p.Screens : state.Monitors.Where(x => PanelVisible(p, x, state.Monitors)).Select(x => x.Key)).ToHashSet();
+                if (on) ids.Add(m.Key); else ids.Remove(m.Key);
+                SelectScreens(ids.ToArray());
+            });
+        }
+        foreach (var key in p.Screens.Where(id => !state.Monitors.Any(m => m.Key == id)))
+        {
+            AddSwitch(Strings.Pick($"Disconnected display · {key}", $"Отключённый экран · {key}"), true,
+                _ => SelectScreens(p.Screens.Where(k => k != key).ToArray()));
         }
         var active=state.Monitors.Where(m=>PanelVisible(p,m,state.Monitors)).Select(m=>m.Label.Split('·')[0].Trim()).ToArray();
         header.Children.Add(new DropDownButton {Content=p.Scope=="all" ? Strings.Pick("All displays", "Все экраны") : p.Scope=="primary" ? Strings.Pick("Primary display", "Основной экран") : active.Length==0 ? Strings.Pick("Select displays", "Выбрать экраны") : string.Join(", ",active), Flyout=screens});
@@ -510,7 +526,11 @@ public sealed partial class MainWindow : Window
 
     private void OnSensorSetup(object sender, RoutedEventArgs e) => Send(new Edit("sensor"));
 
-    private void OnStartup(object sender, RoutedEventArgs e) => Send(new Edit("startup", Enabled: Startup.IsChecked == true));
+    private void OnStartup(object sender, RoutedEventArgs e)
+    {
+        if (state?.Startup is bool enabled && enabled != Startup.IsOn)
+            Send(new Edit("startup", Enabled: Startup.IsOn));
+    }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {

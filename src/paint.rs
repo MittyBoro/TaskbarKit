@@ -141,6 +141,7 @@ pub fn charge_tiles(
     settings: &Settings,
     devices: &[Device],
     dpi: u32,
+    expanded: &std::collections::BTreeSet<u64>,
     visible: impl Fn(&str) -> bool,
 ) -> Vec<Vec<(Tile, i32)>> {
     settings
@@ -152,7 +153,12 @@ pub fn charge_tiles(
             }
             let sizes = widths(devices, &[], dpi, e.prefs);
             settings
-                .battery_devices(e, devices, &visible)
+                .battery_devices(
+                    e,
+                    devices,
+                    e.expands_battery() && expanded.contains(&e.id),
+                    &visible,
+                )
                 .into_iter()
                 .map(|i| {
                     (
@@ -187,13 +193,15 @@ impl Preview {
         let dpi = self.dpi;
         let prefs = settings.battery();
         let widths = widths(&[], &self.readings, dpi, prefs);
-        let groups = charge_tiles(settings, &self.devices, dpi, |id| !self.hidden.contains(id));
+        let groups = charge_tiles(settings, &self.devices, dpi, &Default::default(), |id| {
+            !self.hidden.contains(id)
+        });
         settings
             .entries
             .iter()
             .enumerate()
             .map(|(i, e)| {
-                if e.widget == Widget::Spacer {
+                if matches!(e.widget, Widget::Spacer | Widget::Divider) {
                     return serde_json::Value::Null;
                 }
                 let tiles = if e.widget == Widget::Batteries {
@@ -244,7 +252,8 @@ fn colorize(
     let label_start = text_left(ICON, layout.dpi) as usize;
     let bg = if light { 240 } else { 35 };
     for (index, cell) in layout.cells.iter().enumerate() {
-        if matches!(cell.tile, Tile::Spacer(_)) {
+        let visible_width = cell.width.min(layout.width - cell.x);
+        if visible_width <= 0 || matches!(cell.tile, Tile::Spacer(_)) {
             continue;
         }
         let music = cell
@@ -295,7 +304,15 @@ fn colorize(
             *cell
         };
         let fill = level.filter(|_| level_icon).and_then(|value| {
-            glyph_rows(pixels, layout.width, icon_band).map(|rows| (rows, value))
+            glyph_rows(
+                pixels,
+                layout.width,
+                Cell {
+                    width: visible_width,
+                    ..icon_band
+                },
+            )
+            .map(|rows| (rows, value))
         });
         for y in 0..cell.height {
             let icon_opacity = match &fill {
@@ -305,7 +322,7 @@ fn colorize(
             };
             let fade_row = fade[index].filter(|r| (r.top..r.bottom).contains(&(cell.y + y)));
             let offset = ((cell.y + y) * layout.width + cell.x) as usize;
-            for (x, pixel) in pixels[offset..offset + cell.width as usize]
+            for (x, pixel) in pixels[offset..offset + visible_width as usize]
                 .iter_mut()
                 .enumerate()
             {
@@ -365,11 +382,31 @@ fn colorize(
             let opacity = u32::from(cell.opacity);
             for y in cell.y..cell.y + cell.height {
                 let start = (y * layout.width + cell.x) as usize;
-                for pixel in &mut pixels[start..start + cell.width as usize] {
+                for pixel in &mut pixels[start..start + visible_width as usize] {
                     let rb = ((*pixel & 0x00ff00ff) * opacity >> 8) & 0x00ff00ff;
                     let ag = (((*pixel >> 8) & 0x00ff00ff) * opacity >> 8) & 0x00ff00ff;
                     *pixel = rb | (ag << 8);
                 }
+            }
+        }
+    }
+    let overflow = layout
+        .cells
+        .iter()
+        .map(|cell| cell.x + cell.width - layout.width)
+        .max()
+        .unwrap_or(0);
+    if overflow > 0 {
+        let fade_width = dip(LABEL_FADE, layout.dpi).min(overflow);
+        let start = (layout.width - fade_width).max(0);
+        for row in pixels.chunks_exact_mut(layout.width as usize) {
+            for (x, pixel) in row.iter_mut().enumerate().skip(start as usize) {
+                let opacity = fade_opacity(x as i32, start, layout.width);
+                // Scale all four premultiplied channels, including covers and hover fills.
+                let channels = pixel
+                    .to_le_bytes()
+                    .map(|v| ((u32::from(v) * opacity + 127) / 255) as u8);
+                *pixel = u32::from_le_bytes(channels);
             }
         }
     }
@@ -380,7 +417,7 @@ fn draw_cover(pixels: &mut [u32], stride: i32, rect: RECT, cover: &[u8], radius:
     let radius = radius.min((rect.right - rect.left).min(rect.bottom - rect.top) / 2);
     for y in rect.top..rect.bottom {
         let row = ((2 * (y - rect.top) + 1) * size / (2 * (rect.bottom - rect.top))) * size;
-        for x in rect.left..rect.right {
+        for x in rect.left..rect.right.min(stride) {
             let opacity = rounded_opacity(x, y, rect, radius, 255);
             if opacity == 0 {
                 continue;
@@ -645,7 +682,7 @@ impl Reading {
         storage: &Storage,
     ) -> Self {
         let (style, icon, lines, tip) = match e.widget {
-            Widget::Fold => (
+            Widget::Fold | Widget::Divider => (
                 Style::Fold,
                 Mark::Glyph(""),
                 Default::default(),
@@ -1217,6 +1254,9 @@ fn draw_masks(
             .map(|size| font(w!("Segoe Fluent Icons"), dip(size, dpi), FW_NORMAL));
         let [_, music_icon, compact_music_icon] = icon_fonts;
         for (index, cell) in layout.cells.iter().enumerate() {
+            if cell.x >= layout.width {
+                continue;
+            }
             if let Tile::Fold(_, turn) = cell.tile {
                 draw_chevron(dc, *cell, dpi, turn);
                 continue;
@@ -1309,7 +1349,7 @@ fn draw_masks(
                 }
             }
         }
-        for cell in &layout.cells {
+        for cell in layout.cells.iter().filter(|c| c.x < layout.width) {
             let Some(d) = cell.tile.device().and_then(|i| devices.get(i)) else {
                 continue;
             };
@@ -1808,12 +1848,25 @@ mod tests {
         })
         .collect();
         let indices = |settings: &Settings, devices: &[Device], group: usize| {
-            charge_tiles(settings, devices, 120, |id| id != "d")[group]
+            charge_tiles(settings, devices, 120, &Default::default(), |id| id != "d")[group]
                 .iter()
                 .map(|(tile, _)| tile.device().unwrap())
                 .collect::<Vec<_>>()
         };
         assert_eq!(indices(&settings, &devices, first), [1, 2, 4]);
+        assert_eq!(indices(&settings, &devices, second_index), [3]);
+        settings.entries[second_index]
+            .prefs
+            .set(Field::BatteryClick, 1);
+        let expanded = charge_tiles(&settings, &devices, 120, &[second].into(), |id| id != "d");
+        assert_eq!(
+            expanded[second_index]
+                .iter()
+                .filter_map(|(tile, _)| tile.device())
+                .collect::<Vec<_>>(),
+            [3, 1, 2]
+        );
+        assert_eq!(expanded[first].len(), 3);
         assert_eq!(indices(&settings, &devices, second_index), [3]);
         settings.entries[second_index]
             .prefs
@@ -1863,7 +1916,9 @@ mod tests {
             })
             .collect();
         for dpi in [96, 120, 144] {
-            let groups = charge_tiles(&settings, &devices, dpi, |id| id == "a" || id == "b");
+            let groups = charge_tiles(&settings, &devices, dpi, &Default::default(), |id| {
+                id == "a" || id == "b"
+            });
             let tiles = settings.tiles(&[0, 0], &groups);
             let (cells, width, height) = crate::taskbar::arrange_cells(
                 &tiles[0],
@@ -2179,6 +2234,56 @@ mod tests {
                             .filter_map(|p| p.as_u64())
                             .any(|p| p >> 24 > 128)
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overflow_fades_both_rows_at_the_viewport_edge_in_both_themes() {
+        use crate::widgets::Slot;
+        for dpi in [96, 120, 144] {
+            let tiles = [
+                (Tile::Compact(0, Slot::Upper), dip(90, dpi)),
+                (Tile::Compact(1, Slot::Joined), dip(60, dpi)),
+                (Tile::Widget(2), dip(40, dpi)),
+            ];
+            let prefs = Preferences::default();
+            let (cells, natural, height) =
+                crate::taskbar::arrange_cells(&tiles, dip(40, dpi), i32::MAX, dpi, prefs);
+            for width in [1, dip(55, dpi), natural] {
+                let layout = Layout {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                    dpi,
+                    on_bar: true,
+                    cells: cells.clone(),
+                };
+                for light in [false, true] {
+                    let mut pixels = vec![0xffffff; (width * height) as usize];
+                    colorize(
+                        &mut pixels,
+                        &layout,
+                        &[],
+                        &[],
+                        prefs,
+                        &[None; 3],
+                        light,
+                        None,
+                    );
+                    for row in pixels.chunks_exact(width as usize) {
+                        if width == natural {
+                            assert!(row.iter().all(|p| p >> 24 == 255));
+                        } else {
+                            assert_eq!(row.last(), Some(&0));
+                            if width > 1 {
+                                assert_eq!(row[0] >> 24, 255);
+                                assert!(row.iter().any(|p| (1..255).contains(&(p >> 24))));
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -52,15 +52,6 @@ fn main() {
         hardware::sensor_worker();
         return;
     }
-    if mode.as_ref().is_some_and(|a| a == "--taskmgr-graph") {
-        if let Some(pid) = args.next().and_then(|n| n.to_str()?.parse().ok())
-            && let Some(graph) = args.next()
-            && let Some(graph) = graph.to_str()
-        {
-            taskmgr::helper(pid, graph);
-        }
-        return;
-    }
     if mode.is_some_and(|arg| arg == "--ryzen-sensor") {
         if let Some(pid) = args
             .next()

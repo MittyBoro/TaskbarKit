@@ -1,6 +1,6 @@
 use crate::{
     taskbar::Layout,
-    widgets::{Settings, Tile, Widget},
+    widgets::{Settings, Tile},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,7 +24,7 @@ pub fn load(dir: &Path, settings: &Settings) -> Screens {
                 key,
                 ScreenFolds {
                     folded,
-                    motion: None,
+                    ..Default::default()
                 },
             )
         })
@@ -50,12 +50,18 @@ pub fn save(dir: &Path, screens: &Screens) -> io::Result<()> {
 pub fn reconcile(screens: &mut Screens, settings: &Settings) -> bool {
     let mut changed = false;
     for screen in screens.values_mut() {
+        screen.expanded.retain(|id| {
+            settings
+                .entries
+                .iter()
+                .any(|e| e.enabled && e.id == *id && e.expands_battery())
+        });
         let before = screen.folded.len();
         screen.folded.retain(|id| {
             settings
                 .entries
                 .iter()
-                .any(|e| e.enabled && e.widget == Widget::Fold && e.id == *id)
+                .any(|e| e.enabled && e.widget.separator() && e.id == *id)
         });
         changed |= screen.folded.len() != before;
         screen.motion = None;
@@ -66,6 +72,7 @@ pub fn reconcile(screens: &mut Screens, settings: &Settings) -> bool {
 #[derive(Default)]
 pub struct ScreenFolds {
     pub folded: BTreeSet<u64>,
+    pub expanded: BTreeSet<u64>,
     pub motion: Option<Motion>,
 }
 
@@ -114,7 +121,7 @@ impl Motion {
     }
 }
 
-/// Each panel has its own boundary. Hidden inner arrows keep their state.
+/// Consume invisible boundaries before measuring columns or distributing free space.
 pub fn panel_tiles(
     tiles: &[(Tile, i32)],
     folded: &BTreeSet<u64>,
@@ -122,11 +129,19 @@ pub fn panel_tiles(
 ) -> Vec<(Tile, i32)> {
     let mut visible = Vec::with_capacity(tiles.len());
     for &(tile, width) in tiles {
-        if let Tile::Fold(id, _) = tile {
+        if let Tile::Fold(id, _) | Tile::Divider(id) = tile {
             let closed = moving
                 .filter(|&(key, _)| key == id)
                 .map_or_else(|| folded.contains(&id), |(_, closed)| closed);
-            visible.push((Tile::Fold(id, if closed { 255 } else { 0 }), width));
+            if matches!(tile, Tile::Fold(..)) {
+                visible.push((Tile::Fold(id, if closed { 255 } else { 0 }), width));
+            } else if visible
+                .iter()
+                .all(|(item, _)| matches!(item, Tile::Spacer(_)))
+            {
+                // A disconnected or hidden prefix must never strand a folded panel.
+                continue;
+            }
             if closed {
                 break;
             }
@@ -192,7 +207,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("taskbarkit-fold-test-{}", std::process::id()));
         let mut settings = Settings::default();
         let outer = settings.add("fold", None, 0).unwrap();
-        let inner = settings.add("fold", None, 0).unwrap();
+        let inner = settings.add("divider", None, 1).unwrap();
         let mut screens = load(&dir, &settings);
         assert!(screens.is_empty());
         let now = Instant::now();
@@ -242,20 +257,19 @@ mod tests {
     }
 
     #[test]
-    fn opening_outer_arrow_preserves_inner_fold_and_stacked_column() {
+    fn invisible_divider_fades_the_suffix_and_keeps_stacked_triggers() {
         let panel = [
-            (Tile::Fold(7, 0), 28),
             (Tile::Compact(1, Slot::Upper), 64),
             (Tile::Compact(2, Slot::Joined), 80),
-            (Tile::Fold(8, 0), 28),
+            (Tile::Divider(7), 0),
             (Tile::Device(0, None), 24),
         ];
-        let folded = BTreeSet::from([7, 8]);
+        let folded = BTreeSet::from([7]);
         let compact = panel_tiles(&panel, &folded, None);
-        assert_eq!(compact, [(Tile::Fold(7, 255), 28)]);
+        assert_eq!(compact, panel[..2]);
         let expanded = panel_tiles(&panel, &folded, Some((7, false)));
-        assert_eq!(&expanded[..3], &panel[..3]);
-        assert_eq!(expanded.last(), Some(&(Tile::Fold(8, 255), 28)));
+        assert_eq!(expanded, [panel[0], panel[1], panel[3]]);
+        assert_eq!(panel_tiles(&panel[2..], &folded, None), [panel[3]]);
         let layout = |tiles: &[(Tile, i32)]| {
             let (cells, width, height) = arrange_cells(tiles, 40, 1000, 96, Preferences::default());
             Layout {
@@ -272,10 +286,10 @@ mod tests {
         assert_eq!(frame(&open, &closed, 7, 0.0), open);
         assert_eq!(frame(&open, &closed, 7, 1.0), closed);
         let fading = frame(&open, &closed, 7, 0.25);
-        assert_eq!(fading.cells[1].opacity, 128);
+        assert_eq!(fading.cells[1].opacity, 255);
         assert_eq!(fading.cells[2].opacity, 128);
         let sliding = frame(&open, &closed, 7, 0.75);
-        assert_eq!(sliding.cells.len(), 1);
+        assert_eq!(sliding.cells.len(), 2);
         assert!(open.x < sliding.x && sliding.x < closed.x);
         assert_eq!(sliding.x + sliding.width, 400);
         let now = Instant::now();

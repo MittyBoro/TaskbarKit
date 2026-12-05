@@ -150,13 +150,13 @@ fn card(
     let mut fields: Vec<_> = entry
         .editable_fields()
         .map(|field| {
-            let selected = field.editor_choices().position(|(index, _)| index == entry.prefs.index(field)).unwrap();
-            let choices: Vec<_> = field.editor_choices()
+            let selected = field.editor_choices(entry).position(|(index, _)| index == entry.prefs.index(field)).unwrap();
+            let choices: Vec<_> = field.editor_choices(entry)
                 .map(|(_, (key, label))| json!({"key":key,"label":crate::language::label(label)}))
                 .collect();
             json!({"key":field.key(),"label":field.label(),"selected":selected,
                 "hidden":field==Field::BatteryTwoRows && entry.prefs.charge_below(),
-                "checkbox":matches!(field, Field::Icon|Field::BatteryTwoRows|Field::BatteryAutoAdd|Field::MusicCover|Field::MusicText),"choices":choices})
+                "toggle":matches!(field, Field::Icon|Field::BatteryTwoRows|Field::BatteryAutoAdd|Field::MusicCover|Field::MusicText),"choices":choices})
         })
         .collect();
     let mut label = entry.label();
@@ -214,7 +214,7 @@ fn card(
         },
         _ => widget.glyph(),
     };
-    json!({"slot":entry.slot.key(),"battery":widget==Widget::Batteries,"sortedBattery":entry.sorted_battery(),"spacer":widget==Widget::Spacer,"fullHeightOnly":widget.full_height_only(),"preview":preview,
+    json!({"slot":entry.slot.key(),"battery":widget==Widget::Batteries,"sortedBattery":entry.sorted_battery(),"spacer":widget==Widget::Spacer,"separator":widget.separator(),"fullHeightOnly":widget.full_height_only(),"preview":preview,
            "key":entry.id.to_string(),"label":label,"glyph":glyph,
             "panel":entry.panel,"enabled":entry.enabled,"fields":fields,
             "devices":(widget==Widget::Batteries).then(||devices.iter().map(|d|json!({"id":d.id,"name":d.name,"visible":settings.device_selected(&entry, &d.id, d.visible)})).collect::<Vec<_>>())})
@@ -445,7 +445,7 @@ fn change(s: &mut Settings, cmd: &Value) -> io::Result<()> {
                             .find(|f| f.key() == field)
                             .ok_or_else(bad)?;
                         let (index, _) = f
-                            .editor_choices()
+                            .editor_choices(*e)
                             .find(|(_, (key, _))| *key == value)
                             .ok_or_else(bad)?;
                         if f == Field::BatteryAutoAdd {

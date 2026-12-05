@@ -21,17 +21,17 @@ Open **Device batteries → Display** in the editor to choose a presentation.
 
 Enable **Two rows** in any of the first three modes to stack the first two devices in one column, the next two in another, and so on. The default is one row. To mix presentations, add a second **Device batteries** widget and select its devices.
 
-Under **Add widget → Batteries**, choose **Device batteries** for manual ordering or **Devices by charge** for automatic sorting. The sorted widget initially shows the device with the lowest charge. Choose **Lowest charge first** or **Highest charge first**, then set **Maximum devices** to a number from 1 to 10 or **Unlimited**. Expand **Select devices** to choose which devices to include. For example, **Lowest charge first** with a limit of **2** shows the two lowest readings among the selected devices.
+Under **Add widget → Batteries**, choose **Device batteries** for manual ordering or **Devices by charge** for automatic sorting. The sorted widget initially shows the device with the lowest charge. Choose **Lowest charge first** or **Highest charge first**, then set **Maximum devices** to a number from 1 to 10 or **Unlimited**. Expand **Select devices** to choose which devices to include. For example, **Lowest charge first** with a limit of **2** shows the two lowest readings among the selected devices. Under **On click**, choose **Bluetooth menu**, **Expand device list**, or **None**. Choose **Expand device list** to show every selected device with a charge reading on the clicked display. Click any device again to restore the limit.
 
-In **Device batteries → Device order**, drag a device by its handle or name. The insertion line marks its destination. Clear a checkbox to hide a device and select it to restore it. Hidden and reconnected devices keep their positions after a restart. New devices go at the end.
+In **Device batteries → Device order**, drag a device by its handle or name. The insertion line marks its destination. Turn the device switch off to hide it and on to restore it. Hidden and reconnected devices keep their positions after a restart. New devices go at the end.
 
-Both battery widgets enable **Add new devices** by default. When TaskbarKit first discovers a device, the widget selects it automatically. Clear the checkbox to select future devices yourself. Changing this setting preserves previous selections, including devices that are temporarily disconnected.
+Both battery widgets enable **Add new devices** by default. When TaskbarKit first discovers a device, the widget selects it automatically. Turn the switch off to select future devices yourself. Changing this setting preserves previous selections, including devices that are temporarily disconnected.
 
-**On click** applies to all devices in a group. The default opens the Bluetooth menu in Windows Quick Settings. Select **None** to disable the action. Right-click a widget or the tray icon for **Widget editor…**, **Refresh** and **Exit**. The tray icon remains available with no devices connected. If space is tight or Windows prevents embedding in Explorer, widgets appear above the taskbar and move aside for Quick Settings.
+**On click** applies to all devices in a group. The default opens the Bluetooth menu in Windows Quick Settings. Select **None** to disable the action. Right-click a widget or the tray icon for **Widget editor…**, **Refresh** and **Exit**. The tray icon remains available with no devices connected. When space is tight, widgets fill the available width on their side of the taskbar and fade at the right edge. The strip resizes smoothly as apps open or close when Windows animations are enabled. Hidden widgets reappear as space becomes available. If Windows prevents embedding in Explorer, widgets appear above the taskbar and move aside for Quick Settings.
 
 ## Widget editor
 
-Select a panel on the taskbar map to view its settings and widgets. The map includes panels assigned to disconnected monitors. Double-click a panel to rename it. Drag panels to reorder them or move them across **Start and apps**. Moving that block to the left edge or center changes Windows taskbar alignment for the current user. The notification area and clock stay on the right.
+Select a panel on the taskbar map to view its settings and widgets. The map includes panels assigned to disconnected monitors. The Windows icon and two app placeholders mark the **Start and apps** block. Double-click a panel to rename it. Drag panels to reorder them or move them across **Start and apps**. Moving that block to the left edge or center changes Windows taskbar alignment for the current user. The notification area and clock stay on the right.
 
 **Add panel** creates an empty panel. Select **All displays**, **Primary display** or individual displays. To put the left panel on a second monitor only, select that display and clear the others. Monitor selections survive disconnection. Panel placement and widget order are shared across the selected displays. Adjacent left-aligned panels sit together at the left edge. Right-aligned panels group at the right edge in their configured order.
 
@@ -41,7 +41,9 @@ Click a widget to configure it. Drag it within a strip or onto another panel on 
 
 Choose **Add widget → Collapse widgets** and drag the chevron in front of the first column you want to hide. Click the chevron on the taskbar to fold both rows to its right, up to the end of that panel. The left-pointing chevron folds the widgets and the right-pointing chevron opens them. TaskbarKit remembers the position of each chevron separately for each monitor and restores it on restart. If Windows animation effects are turned off, the change is immediate.
 
-A battery group moves as one widget. Switch **Show on taskbar** off to keep a hidden widget in the editor. **Remove from panel** or the **Remove widget** context command deletes that instance. Weather, network and hardware widgets have a separate icon switch. Where configured, clicking a hardware widget opens the selected Task Manager section.
+The **Invisible divider** takes up no space. Place it after the widgets you want to click. Clicking any of them toggles the widgets to its right in the same panel and overrides the clicked widget’s usual action. Each panel can contain one separator of either kind. Older layouts with several chevrons keep the first one in each panel.
+
+A battery group moves as one widget. Switch **Show on taskbar** off to keep a hidden widget in the editor. **Remove from panel** or the **Remove widget** context command deletes that instance. Weather, network and hardware widgets have a separate icon switch. Choose **Open Task Manager** to launch Task Manager when you click the widget.
 
 Use Tab to focus a widget. **Ctrl+←/→** reorders columns, **Ctrl+↑/↓** selects a half, **Ctrl+Enter** uses the full height and **Ctrl+Tab** moves the widget to another panel.
 
@@ -59,7 +61,7 @@ Available intervals are 5, 15, 30 and 60 minutes. After a failed request Taskbar
 
 Each **Connection** widget tracks one adapter. Choose automatic VPN, Ethernet or Wi-Fi selection, or pin an adapter by name. TaskbarKit saves its Windows identifier. Compact mode shows download / upload, for example **17 / 7.9 KB/s**. Full-height mode shows download (↓) above upload (↑). Both use the same decimal unit (1 KB = 1,000 bytes), and the widget keeps a fixed width.
 
-Counters update once a second. A dash appears while disconnected or before two samples are available. Zero means the adapter reported no traffic in the interval. Click actions include Speedtest, Task Manager’s network graph and **None**.
+Counters update once a second. A dash appears while disconnected or before two samples are available. Zero means the adapter reported no traffic in the interval. Click actions include Speedtest, **Open Task Manager** and **None**.
 
 ## Music
 

@@ -9,8 +9,8 @@ namespace TaskbarKit.Editor;
 public sealed partial class WidgetCard : UserControl
 {
     private readonly Action<Edit> send;
-    private readonly Dictionary<string, ComboBox> fields = new();
-    private readonly Dictionary<string, (CheckBox Control, Border Row)> checks = new();
+    private readonly Dictionary<string, (ComboBox Control, Border Row)> fields = new();
+    private readonly Dictionary<string, (ToggleSwitch Control, Border Row)> toggles = new();
     private bool syncing;
     private readonly Reorder reorder;
     internal Card Model { get; private set; }
@@ -32,13 +32,16 @@ public sealed partial class WidgetCard : UserControl
         AutomationProperties.SetName(VisibilitySwitch, model.Label);
         foreach (var field in model.Fields)
         {
-            if (field.Checkbox)
+            if (field.Toggle)
             {
-                var check = new CheckBox { Content = field.Label };
-                check.Click += (_, _) => send(new Edit("option", Model.Key, check.IsChecked == true ? "on" : "off", Target: field.Key));
-                var checkRow = CardRow(check);
-                checks.Add(field.Key, (check, checkRow));
-                Options.Children.Add(checkRow);
+                var toggle = new ToggleSwitch { OnContent = field.Label, OffContent = field.Label };
+                AutomationProperties.SetName(toggle, field.Label);
+                toggle.Toggled += (_, _) => {
+                    if (!syncing) send(new Edit("option", Model.Key, toggle.IsOn ? "on" : "off", Target: field.Key));
+                };
+                var toggleRow = CardRow(toggle);
+                toggles.Add(field.Key, (toggle, toggleRow));
+                Options.Children.Add(toggleRow);
                 continue;
             }
             var row = new Grid {ColumnSpacing=16};
@@ -55,8 +58,9 @@ public sealed partial class WidgetCard : UserControl
                 if (!syncing && combo.SelectedIndex >= 0)
                     send(new Edit("option", Model.Key, Model.Fields.First(f => f.Key == field.Key).Choices[combo.SelectedIndex].Key, Target: field.Key));
             };
-            fields.Add(field.Key, combo);
-            Options.Children.Add(CardRow(row));
+            var fieldRow = CardRow(row);
+            fields.Add(field.Key, (combo, fieldRow));
+            Options.Children.Add(fieldRow);
         }
         var remove = new Button { Content = Strings.Pick("Remove from panel", "Убрать с панели") };
         remove.Click += (_, _) => send(new Edit("remove", Model.Key));
@@ -83,7 +87,7 @@ public sealed partial class WidgetCard : UserControl
             foreach (var (row, device) in rows.Zip(devices))
             {
                 row.Tag = device;
-                ((CheckBox)row.Children[0]).IsChecked = device.Visible;
+                ((ToggleSwitch)row.Children[0]).IsOn = device.Visible;
             }
             DeviceOrder.Visibility = devices.Length > 0 && !model.SortedBattery ? Visibility.Visible : Visibility.Collapsed;
             DeviceSelection.Visibility = devices.Length > 0 && model.SortedBattery ? Visibility.Visible : Visibility.Collapsed;
@@ -95,15 +99,16 @@ public sealed partial class WidgetCard : UserControl
             VisibilitySwitch.IsOn = model.Enabled;
             foreach (var field in model.Fields)
             {
-                if (field.Checkbox)
+                if (field.Toggle)
                 {
-                    var (check, checkRow) = checks[field.Key];
-                    check.IsChecked = field.Choices[field.Selected].Key == "on";
-                    checkRow.Visibility = field.Hidden ? Visibility.Collapsed : Visibility.Visible;
+                    var (toggle, toggleRow) = toggles[field.Key];
+                    toggle.IsOn = field.Choices[field.Selected].Key == "on";
+                    toggleRow.Visibility = field.Hidden ? Visibility.Collapsed : Visibility.Visible;
                 }
                 else
                 {
-                    var combo = fields[field.Key];
+                    var (combo, row) = fields[field.Key];
+                    row.Visibility = field.Hidden ? Visibility.Collapsed : Visibility.Visible;
                     if (!previous.Fields.First(f => f.Key == field.Key).Choices.SequenceEqual(field.Choices))
                     {
                         combo.Items.Clear();
@@ -121,18 +126,20 @@ public sealed partial class WidgetCard : UserControl
         var row = new Grid { Tag = device, ColumnSpacing = 4 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition());
-        var check = new CheckBox { MinWidth = 0, IsChecked = device.Visible, VerticalContentAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(check, device.Name);
-        check.Click += (_, _) => send(new Edit("show-device", device.Id, Target: Model.Key, Enabled: check.IsChecked == true));
-        row.Children.Add(check);
+        var name = Model.SortedBattery ? device.Name : "";
+        var toggle = new ToggleSwitch { MinWidth = 0, IsOn = device.Visible, OnContent = name, OffContent = name };
+        AutomationProperties.SetName(toggle, device.Name);
+        toggle.Toggled += (_, _) => {
+            if (!syncing) send(new Edit("show-device", device.Id, Target: Model.Key, Enabled: toggle.IsOn));
+        };
+        row.Children.Add(toggle);
         if (Model.SortedBattery)
         {
-            check.Content = new TextBlock { Text = device.Name, TextTrimming = TextTrimming.CharacterEllipsis };
-            Grid.SetColumnSpan(check, 2);
+            Grid.SetColumnSpan(toggle, 2);
             return row;
         }
 
-        check.Padding = new Thickness(0);
+        toggle.Padding = new Thickness(0);
         var handle = new Grid { ColumnSpacing = 8, MinHeight = 32, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         handle.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
         handle.ColumnDefinitions.Add(new ColumnDefinition());

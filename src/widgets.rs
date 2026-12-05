@@ -16,9 +16,10 @@ pub enum Widget {
     Spacer,
     Music,
     Fold,
+    Divider,
 }
 impl Widget {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Weather,
         Self::Network,
         Self::Hardware,
@@ -26,6 +27,7 @@ impl Widget {
         Self::Spacer,
         Self::Music,
         Self::Fold,
+        Self::Divider,
     ];
     pub fn key(self) -> &'static str {
         [
@@ -36,6 +38,7 @@ impl Widget {
             "spacer",
             "music",
             "fold",
+            "divider",
         ][self as usize]
     }
     pub fn label(self) -> &'static str {
@@ -48,16 +51,21 @@ impl Widget {
                 "Отступ",
                 "Музыка",
                 "Сворачивание",
+                "Невидимый разделитель",
             ][self as usize],
         )
     }
     pub fn glyph(self) -> &'static str {
         [
             "\u{e753}", "\u{e968}", "\u{e9ca}", "\u{e83f}", "\u{e7ad}", "\u{ec4f}", "\u{e76b}",
+            "\u{e7ad}",
         ][self as usize]
     }
+    pub fn separator(self) -> bool {
+        matches!(self, Self::Fold | Self::Divider)
+    }
     pub fn full_height_only(self) -> bool {
-        matches!(self, Self::Batteries | Self::Spacer | Self::Fold)
+        matches!(self, Self::Batteries | Self::Spacer) || self.separator()
     }
     pub fn parse(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|w| w.key() == key)
@@ -95,6 +103,7 @@ pub struct ChargeGroup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
     Fold(u64, u8),
+    Divider(u64),
     Spacer(usize),
     Widget(usize),
     Compact(usize, Slot),
@@ -209,7 +218,7 @@ impl Field {
                 BatteryClick,
             ],
             Widget::Music => &[MusicCover, MusicText],
-            Widget::Spacer | Widget::Fold => &[],
+            Widget::Spacer | Widget::Fold | Widget::Divider => &[],
         }
     }
     pub fn key(self) -> &'static str {
@@ -265,12 +274,18 @@ impl Field {
             _ => "При нажатии",
         })
     }
-    pub fn editor_choices(self) -> impl Iterator<Item = (usize, (&'static str, &'static str))> {
+    pub fn editor_choices(
+        self,
+        entry: Entry,
+    ) -> impl Iterator<Item = (usize, (&'static str, &'static str))> {
         self.choices()
             .iter()
             .copied()
             .enumerate()
-            .filter(move |(_, (key, _))| self != Self::BatterySort || *key != "manual")
+            .filter(move |(_, (key, _))| {
+                (self != Self::BatterySort || *key != "manual")
+                    && (self != Self::BatteryClick || *key != "expand" || entry.sorted_battery())
+            })
     }
 
     pub fn choices(self) -> &'static [(&'static str, &'static str)] {
@@ -299,7 +314,11 @@ impl Field {
                 ("60", "1 час"),
             ],
             Self::Provider => &[("yandex", "Яндекс Погода"), ("open-meteo", "Open-Meteo")],
-            Self::BatteryClick => &[("bluetooth", "Меню Bluetooth"), ("none", "Ничего")],
+            Self::BatteryClick => &[
+                ("bluetooth", "Меню Bluetooth"),
+                ("expand", "Раскрывать список"),
+                ("none", "Ничего"),
+            ],
             Self::BatterySort => &[
                 ("manual", "Вручную"),
                 ("ascending", "Сначала низкий заряд"),
@@ -321,11 +340,12 @@ impl Field {
             Self::WeatherClick => &[("yandex", "Яндекс Погода"), ("none", "Ничего")],
             Self::NetworkClick => &[
                 ("speedtest", "Speedtest"),
-                ("taskmgr", "Диспетчер задач · сеть"),
+                ("taskmgr", "Открыть Диспетчер задач"),
                 ("none", "Ничего"),
             ],
-            Self::ProcessorClick => &[("none", "Ничего"), ("taskmgr", "Диспетчер задач · ЦП")],
-            Self::MemoryClick => &[("none", "Ничего"), ("taskmgr", "Диспетчер задач · память")],
+            Self::ProcessorClick | Self::MemoryClick => {
+                &[("none", "Ничего"), ("taskmgr", "Открыть Диспетчер задач")]
+            }
             Self::ShowTemperature
             | Self::ShowLoad
             | Self::ShowClock
@@ -419,6 +439,17 @@ pub struct Entry {
     pub disk: Option<u64>,
 }
 impl Entry {
+    pub fn expands_battery(self) -> bool {
+        self.sorted_battery() && self.prefs.key(Field::BatteryClick) == "expand"
+    }
+    fn migrate_battery_click(&mut self, legacy_expand: bool) {
+        if self.sorted_battery() && legacy_expand {
+            self.prefs.set(Field::BatteryClick, 1);
+        } else if !self.sorted_battery() && self.prefs.key(Field::BatteryClick) == "expand" {
+            self.prefs.set(Field::BatteryClick, 0);
+        }
+    }
+
     pub fn sorted_battery(self) -> bool {
         self.widget == Widget::Batteries && self.prefs.key(Field::BatterySort) != "manual"
     }
@@ -606,6 +637,24 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    fn panel_separator(&self, panel: usize) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .find(|e| e.panel == panel && e.widget.separator())
+    }
+
+    pub fn divider_for(&self, tile: Tile) -> Option<u64> {
+        let index = tile.entry().or_else(|| {
+            let id = tile.group()?;
+            self.entries.iter().position(|e| e.id == id)
+        })?;
+        let panel = self.entries.get(index)?.panel;
+        self.entries[index + 1..]
+            .iter()
+            .take_while(|e| e.panel == panel)
+            .find(|e| e.enabled && e.widget == Widget::Divider)
+            .map(|e| e.id)
+    }
     fn path() -> io::Result<PathBuf> {
         Ok(
             PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
@@ -634,6 +683,9 @@ impl Settings {
                     Widget::parse(key).filter(|w| *w != Widget::Hardware)?
                 }
             };
+        if widget.separator() && self.panel_separator(panel).is_some() {
+            return None;
+        }
         let id = self
             .entries
             .iter()
@@ -904,11 +956,14 @@ impl Settings {
                 disk: None,
                 source: NetworkSource::DEFAULTS[1],
             };
+            let mut legacy_expand = false;
             for option in parts {
                 let Some((key, value)) = option.split_once('=') else {
                     continue;
                 };
-                if key == "slot" {
+                if key == "battery-expand" {
+                    legacy_expand = value == "on";
+                } else if key == "slot" {
                     saved_slot = Slot::parse(value)
                 } else if key == "disk" {
                     e.disk = value.parse().ok()
@@ -922,6 +977,7 @@ impl Settings {
                     e.prefs.set(f, i)
                 }
             }
+            e.migrate_battery_click(legacy_expand);
             let previous = entries.last();
             let slot = match saved_slot {
                 _ if e.widget.full_height_only() => Slot::Full,
@@ -943,6 +999,7 @@ impl Settings {
             p.name = names.remove(&p.id);
         }
         entries.retain(|e| panels.iter().any(|p| p.id == e.panel));
+        Self::keep_first_separator(&mut entries);
         entries.sort_by_key(|e| e.panel);
         selections.retain(|id, _| {
             entries
@@ -957,6 +1014,11 @@ impl Settings {
             known_devices,
         }
     }
+    fn keep_first_separator(entries: &mut Vec<Entry>) {
+        let mut panels = BTreeSet::new();
+        entries.retain(|e| !e.widget.separator() || panels.insert(e.panel));
+    }
+
     pub(crate) fn encode(&self) -> String {
         use std::fmt::Write;
         let mut text = String::from("layout 2\n");
@@ -1113,12 +1175,22 @@ impl Settings {
                 source: NetworkSource::DEFAULTS[1],
                 disk: None,
             };
+            let mut legacy_expand = false;
             for (key, value) in widget["options"].as_object()? {
+                if key == "battery-expand" {
+                    legacy_expand = match value.as_str()? {
+                        "on" => true,
+                        "off" => false,
+                        _ => return None,
+                    };
+                    continue;
+                }
                 let field = Field::ALL.into_iter().find(|f| f.key() == key)?;
                 let value = value.as_str()?;
                 let index = field.choices().iter().position(|&(k, _)| k == value)?;
                 entry.prefs.set(field, index);
             }
+            entry.migrate_battery_click(legacy_expand);
             let slot = Slot::parse(widget["slot"].as_str()?)?;
             if kind.full_height_only() && slot != Slot::Full {
                 return None;
@@ -1148,6 +1220,7 @@ impl Settings {
                 return None;
             }
         }
+        Self::keep_first_separator(&mut entries);
         Some(Self {
             language,
             panels,
@@ -1178,6 +1251,11 @@ impl Settings {
     ) -> Option<()> {
         self.panels.iter().find(|p| p.id == panel)?;
         let from = self.entries.iter().position(|e| e.id == id)?;
+        if self.entries[from].widget.separator()
+            && self.panel_separator(panel).is_some_and(|e| e.id != id)
+        {
+            return None;
+        }
         if slot == Slot::Joined
             || self.entries[from].widget.full_height_only() && slot != Slot::Full
         {
@@ -1300,6 +1378,7 @@ impl Settings {
         &self,
         e: &Entry,
         devices: &[Device],
+        expanded: bool,
         visible: impl Fn(&str) -> bool,
     ) -> Vec<usize> {
         let mut selected: Vec<_> = devices
@@ -1316,7 +1395,7 @@ impl Settings {
             "descending" => selected.sort_by_key(|&(_, level)| std::cmp::Reverse(level)),
             _ => {}
         }
-        if let Ok(limit) = e.prefs.key(Field::BatteryLimit).parse() {
+        if !expanded && let Ok(limit) = e.prefs.key(Field::BatteryLimit).parse() {
             selected.truncate(limit);
         }
         selected.into_iter().map(|(i, _)| i).collect()
@@ -1331,7 +1410,7 @@ impl Settings {
         self.entries
             .iter()
             .filter(|e| e.enabled && e.widget == Widget::Batteries)
-            .flat_map(|e| self.battery_devices(e, devices, &visible))
+            .flat_map(|e| self.battery_devices(e, devices, false, &visible))
             .filter(|&i| seen.insert(i))
             .map(|i| &devices[i])
             .collect()
@@ -1362,6 +1441,8 @@ impl Settings {
                         Tile::Spacer(i)
                     } else if e.widget == Widget::Fold {
                         Tile::Fold(e.id, 0)
+                    } else if e.widget == Widget::Divider {
+                        Tile::Divider(e.id)
                     } else if e.compact() {
                         Tile::Compact(
                             i,
@@ -1398,6 +1479,34 @@ mod tests {
         assert_eq!(settings.entries[1..], previous.entries);
         assert_eq!(Settings::decode(&settings.encode()), settings);
         assert_eq!(Settings::from_json(&settings.to_json()), Some(settings));
+    }
+
+    #[test]
+    fn separators_are_unique_across_add_move_and_old_layout_import() {
+        let mut settings = Settings::decode(
+            "layout 2\n1 batteries left on\n2 fold left on\n3 fold left on\n4 weather right on",
+        );
+        assert_eq!(
+            settings.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [1, 2, 4]
+        );
+        let mut backup = settings.to_json();
+        let mut duplicate = backup["widgets"][1].clone();
+        duplicate["id"] = 3.into();
+        backup["widgets"].as_array_mut().unwrap().push(duplicate);
+        assert_eq!(Settings::from_json(&backup), Some(settings.clone()));
+        settings.entries[1].enabled = false;
+        assert_eq!(settings.add("divider", None, 0), None);
+        let divider = settings.add("divider", None, 1).unwrap();
+        assert_eq!(settings.add("fold", None, 1), None);
+        assert_eq!(settings.place(divider, 0, Slot::Full, None, None), None);
+        assert_eq!(settings.divider_for(Tile::Widget(2)), Some(divider));
+        assert_eq!(settings.divider_for(Tile::Widget(0)), None);
+        settings
+            .place(divider, 1, Slot::Full, Some(4), None)
+            .unwrap();
+        assert_eq!(settings.divider_for(Tile::Widget(3)), None);
+        assert_eq!(Settings::decode(&settings.encode()), settings);
     }
 
     #[test]
@@ -1451,6 +1560,39 @@ mod tests {
     }
 
     #[test]
+    fn battery_click_migrates_from_the_old_switch_in_layouts_and_backups() {
+        for (sort, click, expand, expected) in [
+            ("ascending", "none", "on", "expand"),
+            ("descending", "bluetooth", "on", "expand"),
+            ("ascending", "none", "off", "none"),
+            ("manual", "bluetooth", "on", "bluetooth"),
+        ] {
+            let previous = format!(
+                "layout 2\n1 batteries right on battery-expand={expand} battery-sort={sort} battery-click={click}"
+            );
+            let settings = Settings::decode(&previous);
+            let e = settings.entries[0];
+            assert_eq!(e.prefs.key(Field::BatteryClick), expected);
+            let options: Vec<_> = Field::BatteryClick
+                .editor_choices(e)
+                .map(|(_, (key, _))| key)
+                .collect();
+            if e.sorted_battery() {
+                assert_eq!(options, ["bluetooth", "expand", "none"]);
+            } else {
+                assert_eq!(options, ["bluetooth", "none"]);
+            }
+            assert!(!settings.encode().contains("battery-expand"));
+            assert_eq!(Settings::decode(&settings.encode()), settings);
+            let mut backup = settings.to_json();
+            let opts = &mut backup["widgets"][0]["options"];
+            opts["battery-expand"] = expand.into();
+            opts["battery-click"] = click.into();
+            assert_eq!(Settings::from_json(&backup), Some(settings));
+        }
+    }
+
+    #[test]
     fn charge_settings_round_trip_alongside_a_previous_layout() {
         let mut settings = Settings::decode(
             "layout 2\n3 batteries right on slot=full battery-display=level battery-two-rows=on battery-click=none\nselection 3 [\"mouse\"]",
@@ -1467,7 +1609,7 @@ mod tests {
         );
         assert_eq!(
             Field::BatterySort
-                .editor_choices()
+                .editor_choices(settings.entries[1])
                 .map(|(i, (key, _))| (i, key))
                 .collect::<Vec<_>>(),
             [(1, "ascending"), (2, "descending")]
@@ -1704,7 +1846,7 @@ mod tests {
             .find(|e| e.id == second)
             .unwrap()
             .prefs
-            .set(Field::BatteryClick, 1);
+            .set(Field::BatteryClick, 2);
         s.selections
             .get_mut(&second)
             .unwrap()

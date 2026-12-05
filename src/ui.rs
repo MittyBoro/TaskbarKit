@@ -38,13 +38,15 @@ use windows_sys::{
     core::w,
 };
 
+const BUTTONS_CHANGED: u32 = WM_APP + 5;
+const RESIZE_TIMER: usize = 4;
 const TRAY_EVENT: u32 = WM_APP + 1;
 const OPEN_MENU: u32 = WM_APP + 2;
 const FOLD_TIMER: usize = 3;
 const MUSIC_SCROLL_TIMER: usize = 2;
 enum Update {
     Devices(Result<Vec<Device>, String>),
-    Buttons(Vec<(isize, (i32, i32))>),
+    Buttons(taskbar::ButtonSnapshot),
     Weather(usize, Weather),
     Speed(Speed),
     Sensors(Sensors),
@@ -117,9 +119,13 @@ struct State {
     widgets: Settings,
     press: Option<Press>,
     status: String,
-    edges: Vec<(isize, (i32, i32))>,
+    edges: taskbar::AnimatedButtons,
+    resize_timer: bool,
+    shell_event: u32,
+    button_refresh: mpsc::SyncSender<()>,
     zones: Vec<ZoneWindow>,
-    widths: std::collections::BTreeMap<u32, Vec<Vec<(Tile, i32)>>>,
+    widths:
+        std::collections::BTreeMap<(u32, std::collections::BTreeSet<u64>), Vec<Vec<(Tile, i32)>>>,
     dpi: u32,
     light: bool,
     theme_changed: bool,
@@ -228,23 +234,50 @@ fn worker(updates: Sender<Update>, requests: Receiver<()>) {
         }
     };
     let mut reader = Reader::default();
-    let mut buttons = taskbar::TaskbarButtons::default();
-    let mut next_scan = Instant::now();
     loop {
-        if Instant::now() >= next_scan {
-            let data = reader.scan().map_err(|e| e.to_string());
-            if updates.send(Update::Devices(data)).is_err() {
-                break;
-            }
-            next_scan = Instant::now() + Duration::from_secs(15);
-        }
-        if updates.send(Update::Buttons(buttons.scan())).is_err() {
+        let data = reader.scan().map_err(|e| e.to_string());
+        if updates.send(Update::Devices(data)).is_err()
+            || matches!(
+                requests.recv_timeout(Duration::from_secs(15)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            )
+        {
             break;
         }
-        match requests.recv_timeout(Duration::from_secs(3)) {
-            Ok(()) => next_scan = Instant::now(),
+    }
+}
+
+fn watch_buttons(controller_id: isize, updates: Sender<Update>, requests: Receiver<()>) {
+    let Ok(_apartment) = Apartment::new() else {
+        return;
+    };
+    let mut previous = Default::default();
+    let mut settle = false;
+    loop {
+        let measured = taskbar::scan_buttons(&previous);
+        if measured != previous {
+            previous = measured.clone();
+            if updates.send(Update::Buttons(measured)).is_err() {
+                break;
+            }
+            unsafe {
+                PostMessageW(controller_id as HWND, BUTTONS_CHANGED, 0, 0);
+            }
+        }
+        // Explorer can deliver the shell notification before its buttons finish moving.
+        let delay = if settle {
+            Duration::from_millis(220)
+        } else {
+            Duration::from_secs(3)
+        };
+        match requests.recv_timeout(delay) {
+            Ok(()) => {
+                thread::sleep(Duration::from_millis(50));
+                while requests.try_recv().is_ok() {}
+                settle = true;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => settle = false,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => (),
         }
     }
 }
@@ -312,6 +345,7 @@ pub fn run() -> std::io::Result<()> {
         let (send, updates) = mpsc::channel();
         let (editor_sender, editor_requests) = mpsc::channel();
         let (refresh, requests) = mpsc::channel();
+        let (button_refresh, button_requests) = mpsc::sync_channel(1);
         let (storage_refresh, storage_requests) = mpsc::channel();
         let (music_requests, music_commands) = mpsc::channel();
         let [(first, rx_first), (second, rx_second)] = std::array::from_fn(|_| mpsc::channel());
@@ -352,7 +386,10 @@ pub fn run() -> std::io::Result<()> {
                 widgets,
                 press: None,
                 status: crate::language::pick("Searching for devices…", "Поиск устройств…").into(),
-                edges: Vec::new(),
+                edges: Default::default(),
+                resize_timer: false,
+                shell_event: RegisterWindowMessageW(w!("SHELLHOOK")),
+                button_refresh,
                 zones: vec![ZoneWindow::new(left), ZoneWindow::new(hwnd)],
                 widths: Default::default(),
                 dpi: 0,
@@ -429,6 +466,12 @@ pub fn run() -> std::io::Result<()> {
                     while storage_requests.try_recv().is_ok() {}
                 }
             })?;
+        RegisterShellHookWindow(hwnd);
+        let button_updates = send.clone();
+        let controller_id = hwnd as isize;
+        thread::Builder::new()
+            .name("Taskbar button bounds".into())
+            .spawn(move || watch_buttons(controller_id, button_updates, button_requests))?;
         thread::Builder::new()
             .name("Wireless device reader".into())
             .spawn(move || worker(send, requests))?;
@@ -592,7 +635,9 @@ fn tick(hwnd: HWND) {
                         title_changed = true;
                     }
                 }
-                Update::Buttons(edges) => s.edges = edges,
+                Update::Buttons(edges) => {
+                    s.edges.update(edges, Instant::now(), animations_enabled())
+                }
                 Update::Music(value) => {
                     if needs_music(&s.widgets) && s.music != value {
                         let (description_changed, details_changed) = match (&s.music, &value) {
@@ -766,7 +811,10 @@ fn tick(hwnd: HWND) {
                 .zip(&s.readings)
                 .filter(|(e, _)| {
                     e.enabled
-                        && !matches!(e.widget, Widget::Batteries | Widget::Spacer | Widget::Fold)
+                        && !matches!(
+                            e.widget,
+                            Widget::Batteries | Widget::Spacer | Widget::Fold | Widget::Divider
+                        )
                 })
                 .map(|(_, r)| r.summary())
                 .collect();
@@ -784,22 +832,31 @@ fn tick(hwnd: HWND) {
         if redraw || widths_changed {
             s.widths.clear();
         }
+        let now = Instant::now();
+        let moving = s.edges.moving(now);
+        if moving && !s.resize_timer {
+            s.resize_timer = unsafe { SetTimer(hwnd, RESIZE_TIMER, 16, None) != 0 };
+        } else if !moving && s.resize_timer {
+            unsafe { KillTimer(hwnd, RESIZE_TIMER) };
+            s.resize_timer = false;
+        }
         let mut next = Vec::new();
         for (i, screen) in screens.into_iter().enumerate() {
             let dpi = screen.dpi;
-            let widths = s.widths.entry(dpi).or_insert_with(|| {
-                let groups =
-                    paint::charge_tiles(&s.widgets, &s.connected, dpi, |id| s.order.is_visible(id));
-                let measured = paint::widths(&[], &s.readings, dpi, s.widgets.battery());
-                s.widgets.tiles(&measured, &groups)
-            });
             let (monitor, _) = screen.identity();
-            let buttons = s
-                .edges
-                .iter()
-                .find(|(b, _)| *b == screen.bar as isize)
-                .map(|(_, edge)| *edge);
             let folds = s.folds.entry(monitor.clone()).or_default();
+            let widths = s
+                .widths
+                .entry((dpi, folds.expanded.clone()))
+                .or_insert_with(|| {
+                    let groups =
+                        paint::charge_tiles(&s.widgets, &s.connected, dpi, &folds.expanded, |id| {
+                            s.order.is_visible(id)
+                        });
+                    let measured = paint::widths(&[], &s.readings, dpi, s.widgets.battery());
+                    s.widgets.tiles(&measured, &groups)
+                });
+            let buttons = s.edges.sample(screen.bar, now);
             let positions = |closed| {
                 let mut zones = [Vec::new(), Vec::new()];
                 let mut sections = [Vec::new(), Vec::new()];
@@ -810,6 +867,9 @@ fn tick(hwnd: HWND) {
                             &folds.folded,
                             folds.motion.map(|m| (m.id, closed)),
                         );
+                        if visible.is_empty() {
+                            continue;
+                        }
                         sections[p.right as usize].push((visible.len(), p.align));
                         zones[p.right as usize].extend(visible);
                     }
@@ -946,7 +1006,13 @@ fn update_zone(
                 let s = state.as_ref().unwrap();
                 TIPS.with(|tips| {
                     if let Some(t) = tips.borrow_mut()[index].as_mut() {
-                        t.update(next.as_ref(), &s.connected, &s.readings);
+                        t.update(
+                            next.as_ref(),
+                            &s.connected,
+                            &s.readings,
+                            &s.widgets,
+                            s.folds.get(&s.zones[index].monitor),
+                        );
                     }
                 });
             });
@@ -992,7 +1058,7 @@ fn update_zone(
                     let mut slot = slot.borrow_mut();
                     let s = slot.as_mut().unwrap();
                     s.zones[index].hovered = under_pointer
-                        .then(|| hit(l, &s.readings, pt.x - l.x, pt.y - l.y))
+                        .then(|| hit(l, &s.widgets, &s.readings, pt.x - l.x, pt.y - l.y))
                         .flatten();
                 });
                 render(surface);
@@ -1003,12 +1069,27 @@ fn update_zone(
     }
 }
 
-fn hit(layout: &Layout, readings: &[paint::Reading], x: i32, y: i32) -> Option<paint::Hit> {
+fn hit(
+    layout: &Layout,
+    settings: &Settings,
+    readings: &[paint::Reading],
+    x: i32,
+    y: i32,
+) -> Option<paint::Hit> {
+    if !(0..layout.width).contains(&x) || !(0..layout.height).contains(&y) {
+        return None;
+    }
     let index = layout
         .cells
         .iter()
         .position(|c| c.opacity == 255 && !matches!(c.tile, Tile::Spacer(_)) && c.contains(x, y))?;
     let cell = layout.cells[index];
+    if settings.divider_for(cell.tile).is_some() {
+        return Some(paint::Hit {
+            cell: index,
+            music: None,
+        });
+    }
     let music = if let Some(music) = cell
         .tile
         .entry()
@@ -1067,19 +1148,26 @@ fn render(hwnd: HWND) {
     }
 }
 
+fn animations_enabled() -> bool {
+    let mut enabled = 1i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        );
+    }
+    enabled != 0
+}
+
 fn toggle_fold(zone: usize, id: u64) {
     let hwnd = STATE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let s = slot.as_mut().unwrap();
-        let mut animate = 1i32;
         unsafe {
-            SystemParametersInfoW(
-                SPI_GETCLIENTAREAANIMATION,
-                0,
-                (&mut animate as *mut i32).cast(),
-                0,
-            );
-            let animated = animate != 0 && SetTimer(s.controller, FOLD_TIMER, 16, None) != 0;
+            let animated =
+                animations_enabled() && SetTimer(s.controller, FOLD_TIMER, 16, None) != 0;
             if let Some(folds) = s.folds.get_mut(&s.zones[zone].monitor) {
                 folds.toggle(id, animated, Instant::now());
                 s.save_folds();
@@ -1166,6 +1254,7 @@ fn item_at(hwnd: HWND, lparam: LPARAM) -> Option<paint::Hit> {
         let s = slot.as_ref()?;
         hit(
             s.zones[s.zone(hwnd)?].layout.as_ref()?,
+            &s.widgets,
             &s.readings,
             lparam as i16 as i32,
             (lparam >> 16) as i16 as i32,
@@ -1365,6 +1454,18 @@ unsafe extern "system" fn wnd_proc(
                     }
                 });
             }
+            BUTTONS_CHANGED | WM_TIMER if msg == BUTTONS_CHANGED || wparam == RESIZE_TIMER => {
+                let ready = STATE.with(|slot| {
+                    slot.try_borrow().ok().is_some_and(|s| {
+                        s.as_ref().is_some_and(|s| {
+                            s.controller == hwnd && !s.menu_pending && s.press.is_none()
+                        })
+                    })
+                });
+                if ready {
+                    tick(hwnd);
+                }
+            }
             WM_TIMER if wparam == FOLD_TIMER => animate_fold(),
             WM_TIMER if wparam == MUSIC_SCROLL_TIMER => scroll_music(hwnd),
             WM_TIMER if wparam == 1 => {
@@ -1452,6 +1553,13 @@ unsafe extern "system" fn wnd_proc(
                 if !tile.is_some_and(|t| t.same_item(p.tile)) {
                     return 0;
                 }
+                let divider = tile.and_then(|tile| {
+                    STATE.with(|slot| slot.borrow().as_ref()?.widgets.divider_for(tile))
+                });
+                if let Some(id) = divider {
+                    toggle_fold(p.zone, id);
+                    return 0;
+                }
                 if let Some((id, action)) = clicked.music {
                     STATE.with(|slot| {
                         let slot = slot.borrow();
@@ -1476,6 +1584,24 @@ unsafe extern "system" fn wnd_proc(
                     })
                 });
                 if let Some(e) = entry {
+                    if e.expands_battery() {
+                        let controller = STATE.with(|slot| {
+                            let mut state = slot.borrow_mut();
+                            let s = state.as_mut().unwrap();
+                            let expanded = &mut s
+                                .folds
+                                .entry(s.zones[p.zone].monitor.clone())
+                                .or_default()
+                                .expanded;
+                            if !expanded.remove(&e.id) {
+                                expanded.insert(e.id);
+                            }
+                            s.widths.clear();
+                            s.controller
+                        });
+                        tick(controller);
+                        return 0;
+                    }
                     let action = match e.widget {
                         Widget::Network => e.prefs.key(Field::NetworkClick),
                         Widget::Weather => e.prefs.key(Field::WeatherClick),
@@ -1485,13 +1611,13 @@ unsafe extern "system" fn wnd_proc(
                             _ => "none",
                         },
                         Widget::Batteries => e.prefs.key(Field::BatteryClick),
-                        Widget::Spacer | Widget::Music | Widget::Fold => "none",
+                        Widget::Spacer | Widget::Music | Widget::Fold | Widget::Divider => "none",
                     };
                     if action == "bluetooth" {
                         open_bluetooth(hwnd);
                     }
                     if action == "taskmgr" {
-                        crate::taskmgr::open(hwnd, e);
+                        crate::taskmgr::open(hwnd);
                     }
                     let url = match action {
                         "yandex" => STATE.with(|slot| {
@@ -1576,6 +1702,7 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_DESTROY => {
                 if controller() == Some(hwnd) {
+                    DeregisterShellHookWindow(hwnd);
                     let windows = STATE.with(|slot| {
                         let s = slot.borrow();
                         let z = &s.as_ref().unwrap().zones;
@@ -1607,15 +1734,29 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             _ => {
-                let restarted = STATE.with(|s| {
-                    s.try_borrow().ok().is_some_and(|s| {
-                        s.as_ref()
-                            .is_some_and(|s| s.explorer_restart != 0 && s.explorer_restart == msg)
-                    })
+                let handled = STATE.with(|slot| {
+                    let Ok(mut state) = slot.try_borrow_mut() else {
+                        return false;
+                    };
+                    let Some(s) = state.as_mut() else {
+                        return false;
+                    };
+                    if s.explorer_restart != 0 && msg == s.explorer_restart {
+                        s.notify_icon = false;
+                        return true;
+                    }
+                    if s.controller == hwnd && s.shell_event != 0 && msg == s.shell_event {
+                        if matches!(
+                            wparam as u32,
+                            HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED | HSHELL_WINDOWREPLACED
+                        ) {
+                            let _ = s.button_refresh.try_send(());
+                        }
+                        return true;
+                    }
+                    false
                 });
-                if restarted {
-                    STATE.with(|s| s.borrow_mut().as_mut().unwrap().notify_icon = false);
-                } else {
+                if !handled {
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
             }
@@ -1677,7 +1818,7 @@ mod tests {
             on_bar: true,
         };
         let empty = [paint::Reading::music(entry, None)];
-        assert!(hit(&layout, &empty, 1, 20).is_none());
+        assert!(hit(&layout, &settings, &empty, 1, 20).is_none());
         let active = [paint::Reading::music(
             entry,
             Some(music::Snapshot {
@@ -1700,13 +1841,22 @@ mod tests {
             width - 1,
         ] {
             assert_eq!(
-                hit(&layout, &active, x, 20).unwrap().music,
+                hit(&layout, &settings, &active, x, 20).unwrap().music,
                 Some((7, music::Action::OpenPlayer))
             );
         }
         for button in music::Control::ALL {
             let rect = geometry.button(button);
-            assert!(hit(&layout, &active, (rect.left + rect.right) / 2, 20).is_none());
+            assert!(
+                hit(
+                    &layout,
+                    &settings,
+                    &active,
+                    (rect.left + rect.right) / 2,
+                    20
+                )
+                .is_none()
+            );
         }
     }
 }

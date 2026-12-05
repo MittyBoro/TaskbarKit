@@ -4,6 +4,28 @@
     Title="TaskbarKit">
   <Border Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
   <Grid x:Name="Page" MaxWidth="1048" Padding="24,18,24,16" RowSpacing="12" KeyDown="OnKeyDown" Loaded="OnLoaded">
+    <Grid.Resources>
+      <DataTemplate x:Key="StartAndAppsIcons">
+        <Viewbox MaxHeight="20" MaxWidth="76" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <StackPanel.Resources>
+              <Style x:Key="AppPlaceholder" TargetType="Border">
+                <Setter Property="Width" Value="20"/>
+                <Setter Property="Height" Value="20"/>
+                <Setter Property="CornerRadius" Value="4"/>
+                <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+              </Style>
+            </StackPanel.Resources>
+            <Path Fill="{ThemeResource AccentFillColorDefaultBrush}"
+                  Data="M0,0 H9 V9 H0 Z M11,0 H20 V9 H11 Z M0,11 H9 V20 H0 Z M11,11 H20 V20 H11 Z"/>
+            <Border Style="{StaticResource AppPlaceholder}"/>
+            <Border Style="{StaticResource AppPlaceholder}"/>
+          </StackPanel>
+        </Viewbox>
+      </DataTemplate>
+    </Grid.Resources>
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
@@ -50,7 +72,7 @@
     </Grid>
     <Border Grid.Row="3" Style="{StaticResource SettingsCard}"><Grid>
     <Button HorizontalAlignment="Right" x:Name="Sensors" Click="OnSensorSetup"/>
-    <CheckBox HorizontalAlignment="Left" x:Name="Startup" Click="OnStartup"/>
+    <ToggleSwitch HorizontalAlignment="Left" x:Name="Startup" Toggled="OnStartup"/>
     </Grid></Border>
   </Grid>
   </Border>
